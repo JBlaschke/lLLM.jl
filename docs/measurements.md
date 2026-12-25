@@ -804,3 +804,43 @@ although most of them (the system prompt and the tools) are the same.
 Not done: a 16-bit KV cache (would halve the decode traffic of long
 contexts; not tried), so decode after 6000 tokens remains slower than
 decode at 180 tokens (28 against 36 tok/s on the 4B).
+
+## 8. `lllm serve` (`bench/serve.jl`, `test/live_serve.jl`)
+
+Date: 25 December 2026. Branch `unit/serve`. Same machine as above;
+`bin/lllm` runs `julia -t 4,1`, `bench/decode.jl` runs `-t 10`. Other
+agents used the machine (load average 5 to 10), so runs differ by a few
+per cent.
+
+Command: `julia --project=bench bench/serve.jl --model NAME`. The decode
+rate is output tokens after the first, over the time from the first piece
+of text to `end`, best of N greedy 256-token answers, with a prompt of
+about 200 tokens, seen at the pipe.
+
+| model | `ready` | first piece, cold | first piece, loaded | decode (serve) | decode (`bench/decode.jl`) | `gpu_bytes` |
+|---|---|---|---|---|---|---|
+| 0.6B | 2.8 and 2.9 s | 7.4 and 7.7 s | 0.09 and 0.1 s | 158.6 and 158.4 tok/s | 146.6 tok/s | 1218215936 |
+| 4B   | 3.0 and 2.7 and 3.0 s | 7.9, 7.1, 7.7 s | 0.22 s | 33.8, 35.2, 35.2 tok/s | 35.7, 34.8, 36.8 tok/s | 8072232960 |
+
+"Cold" is the first generate on a new server: it loads the model and
+compiles the kernels. The first 4B pair (33.8 against 35.7) differed by
+5.3 %; two repeats with 8 runs each gave 35.2 against 34.8 and 35.2
+against 36.8 (+1.1 % and -4.3 %), so the rate through the pipe is within 5 %
+of `generate`, to the noise of the machine. The 0.6B rate through the pipe
+is above that of `bench/decode.jl`, which divides by a different
+interval (all output tokens over `decode_seconds`) and ran at a different
+thread count.
+
+`gpu_bytes` of the 4B was above 7 GiB, below the 16 GB stop line.
+
+Start-up without Metal.jl, `bin/lllm` from the shell: `--version` 0.85 to
+1.08 s, `models --json` 0.96 to 1.31 s (loading lLLM and JSON dominates).
+`serve` with `status` and no model: 7.1 s in the first measurement
+(Metal.jl load and precompile check), `ready` 2.7 to 3.0 s once warm.
+
+Live test (`LLLM_LIVE=1 julia --project=. test/runtests.jl live_serve`,
+0.6B): the greedy text of the child equals `generate` on the CPU;
+cancel of a running generation took 0.017 s; `gpu_bytes` after releasing
+three sessions was 1218215936, equal to the baseline after load (1922859008
+with the three caches, 704643072 bytes of KV cache); the child exited 0
+after the input was closed, and standard output held protocol lines only.

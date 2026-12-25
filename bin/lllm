@@ -1,0 +1,16 @@
+#!/bin/sh
+# lllm: runs app/lllm.jl with the environment app/. May be reached through
+# symbolic links. LLLM_THREADS sets the number of Julia threads; the extra
+# interactive thread keeps `status` and `cancel` answered during a generation.
+self=$0
+while [ -h "$self" ]; do
+    dir=$(cd "$(dirname "$self")" && pwd)
+    link=$(readlink "$self")
+    case $link in
+        /*) self=$link ;;
+        *)  self=$dir/$link ;;
+    esac
+done
+root=$(cd "$(dirname "$self")/.." && pwd)
+exec "${LLLM_JULIA:-julia}" --project="$root/app" --startup-file=no \
+    -t "${LLLM_THREADS:-4},1" "$root/app/lllm.jl" "$@"

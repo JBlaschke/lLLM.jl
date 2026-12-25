@@ -223,9 +223,11 @@ downloaded by other tools are found and nothing is stored twice:
 ```julia
 hf_cache_dir() -> String
     # $HF_HUB_CACHE, else $HF_HOME/hub, else ~/.cache/huggingface/hub
-model_dir(name; revision = "main") -> Union{String, Nothing}
-    # a directory path is returned as it is; "org/name" is looked up
-list_models() -> Vector{String}      # "org/name" of each usable model
+model_dir(name; revision = "main", cache = hf_cache_dir())
+    -> Union{String, Nothing}        # a directory path is returned as it
+                                     # is; "org/name" is looked up in `cache`
+list_models(cache = hf_cache_dir()) -> Vector{String}
+    # "org/name" of each usable model
 download_model(name; revision = "main", endpoint = ..., progress = nothing)
     -> String                        # the snapshot directory
 
@@ -969,3 +971,65 @@ models, `test/env_sllm/helpers.jl`), `test/live_sllm_local.jl`
 (Qwen3-0.6B). Environment: `julia test/env_sllm/setup.jl <path to
 sLLM.jl>`, then `LLLM_SLLM=1 julia --project=test/env_sllm
 test/runtests.jl sllm`.
+
+## 17. `serve.jl`, `serve/` and `app/lllm.jl` (milestone 4)
+
+The process side of `docs/protocol.md`; read that for the wire format.
+Files: `serve/wire.jl` (error kinds, output lines, request validation),
+`serve/server.jl` (the server), `serve/main.jl` (command line).
+`app/lllm.jl` and `bin/lllm` start it.
+
+```julia
+serve(input::IO, output::IO; device = "auto", memory_gb = 8.0,
+      max_context = nothing, models_dir = hf_cache_dir(),
+      loader = nothing, gpu_bytes = nothing) -> Nothing
+main(args; input = stdin, output = stdout, gpu_bytes = nothing,
+     loader = nothing) -> Int          # 0, 1 (failure) or 2 (command line)
+```
+
+- `serve` writes `ready`, reads one JSON object per line until `shutdown`
+  or the end of the input, and returns. `loader(native, device)` returns
+  `(model, tokenizer)` or `nothing` and replaces loading from disk (tests
+  use it). `gpu_bytes()` gives the number for `status`; `nothing` there
+  gives `null`. `device = "auto"` is Metal when the extension is loaded,
+  else CPU; `"metal"` without it is an `ArgumentError`.
+- State is one `Threads.Condition`. A FIFO queue of generate requests,
+  one running at a time (no batching), each in a `Threads.@spawn` task.
+  The reader runs on an interactive thread when there is one, so
+  `status`, `models`, `cancel` and `release` are answered during a
+  generation. A request is checked when it is read, so a bad one fails
+  at once; it is then queued.
+- Every output line is written whole under one lock, with U+2028 and
+  U+2029 escaped. The terminal line of a request is written after it is
+  out of the books, so a client may reuse the session at once.
+- Sessions: a session name keeps a `Context` (the KV cache) per model.
+  `cached_tokens` is the common prefix of the new prompt and the cache,
+  at most the prompt length minus 1. A generate without `session` frees
+  its cache at the end. A failed generate drops its session's cache. The
+  memory budget (`memory_gb`) counts KV-cache bytes; after a turn the
+  least recently used caches of sessions that are not running are freed
+  until the sum fits, but the session that just finished is kept, so one
+  session may exceed the budget alone.
+- Prefill runs in pieces of 512 tokens with the cancel flag checked
+  between them. `cancel` of a waiting request ends it with `finish`
+  `interrupted` and no `start`; of a running one, at the next token or
+  prefill piece. `shutdown` and the end of the input end every running and
+  waiting request as `interrupted`, then free the caches (`release!`),
+  then answer `shutdown`.
+- `call_id` is `call_<nonce>_<n>`: unique for the life of the server.
+- `context_window` in `models` is the model's `max_positions`, capped by
+  `max_context`; `null` when the configuration cannot be read.
+
+**Process.** `bin/lllm` is a shell script (follows symbolic links) that
+runs `julia --project=app -t ${LLLM_THREADS:-4},1 app/lllm.jl`: four
+default threads and one interactive. `app/lllm.jl` parses the command
+line; for `serve` it keeps a duplicate of descriptor 1 for the protocol and
+points descriptor 1 and Julia's `stdout` at standard error before it
+loads Metal.jl (`--device cpu` never loads it; `auto` goes on without it
+after a warning; `metal` exits 1). `models` and `--version` never load
+Metal.jl. `gpu_bytes` is `Metal.device().currentAllocatedSize`.
+
+Tests: `test/test_serve.jl` (stand-in models over in-process pipes,
+`test/serve_helpers.jl`), `test/live_serve.jl` (a `bin/lllm serve` child
+with Qwen3-0.6B; `LLLM_LIVE=1`; needs `app/` instantiated).
+Benchmark: `bench/serve.jl`.

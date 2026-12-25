@@ -26,7 +26,9 @@ function _check_name(name, what)
     return nothing
 end
 
-_repo_dir(name) = joinpath(hf_cache_dir(), "models--" * replace(name, "/" => "--"))
+function _repo_dir(name, cache = hf_cache_dir())
+    return joinpath(cache, "models--" * replace(name, "/" => "--"))
+end
 
 const _SHARD = r"^model-(\d{5})-of-(\d{5})\.safetensors$"
 
@@ -64,8 +66,8 @@ function _usable(dir)
     end
 end
 
-function _snapshot(name, revision)
-    repo = _repo_dir(name)
+function _snapshot(name, revision, cache = hf_cache_dir())
+    repo = _repo_dir(name, cache)
     ref  = joinpath(repo, "refs", revision)
     if isfile(ref)
         snapshot = joinpath(repo, "snapshots", strip(read(ref, String)))
@@ -76,27 +78,30 @@ function _snapshot(name, revision)
 end
 
 """
-    model_dir(name; revision = "main") -> Union{String, Nothing}
+    model_dir(name; revision = "main", cache = hf_cache_dir())
+        -> Union{String, Nothing}
 
 `name` is a directory, which is returned as it is, or `"org/name"`, which
-is looked up in the Hugging Face cache (`nothing` if it is not there).
-`revision` is a branch name or a commit hash.
+is looked up in the Hugging Face cache `cache` (`nothing` if it is not
+there). `revision` is a branch name or a commit hash.
 """
-function model_dir(name::AbstractString; revision::AbstractString = "main")
+function model_dir(
+            name::AbstractString;
+            revision::AbstractString = "main", cache = hf_cache_dir()
+        )
     isdir(name) && return String(name)
     _check_name(name, "model name")
     _check_name(revision, "revision")
-    return _snapshot(name, revision)
+    return _snapshot(name, revision, cache)
 end
 
 """
-    list_models() -> Vector{String}
+    list_models(cache = hf_cache_dir()) -> Vector{String}
 
-The `"org/name"` of every model in the cache that has a usable snapshot:
-a supported `config.json`, `tokenizer.json` and weights.
+The `"org/name"` of every model in the cache directory `cache` that has a
+usable snapshot: a supported `config.json`, `tokenizer.json` and weights.
 """
-function list_models()
-    cache  = hf_cache_dir()
+function list_models(cache::AbstractString = hf_cache_dir())
     isdir(cache) || return String[]
     models = String[]
     for entry in readdir(cache)
