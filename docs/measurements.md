@@ -749,6 +749,24 @@ the unmodified tree. The 4B before-numbers are those of section 6.) All
 targets are met: 0.6B decode 155.9 (135), prefill 6272 (1800), 4B prefill
 6000 at 933 (400), 4B decode after 6000 at 27.8 (26).
 
+Run again after the merge into `main`, by the reviewer (`longctx.jl`
+with two runs for each length, then `decode.jl`; load averages 5 to 7,
+16:50 to 16:53):
+
+| | Qwen3-0.6B | Qwen3-4B |
+|---|---|---|
+| prefill 2000 | 4961 and 6257 tok/s | 1133 and 1186 tok/s |
+| prefill 4000 | 5037 and 5027 tok/s | 1064 and 1001 tok/s |
+| prefill 6000 | 4245 and 4231 tok/s | 866 and 873 tok/s |
+| decode after 2000 | 126.5 and 126.8 tok/s | 32.8 and 32.9 tok/s |
+| decode after 4000 | 101.7 and 101.9 tok/s | 29.6 and 29.7 tok/s |
+| decode after 6000 | 85.7 and 83.7 tok/s | 26.6 and 27.2 tok/s |
+| decode after 180 (`decode.jl`) | 155.5 tok/s | 36.2 tok/s |
+| allocated after every prefill and every answer | 2.88 GiB (weights 1.13, cache 1.75) | 9.77 GiB (weights 7.52, cache 2.25) |
+
+The allocated size is the same after all six contexts of a run: nothing
+is left behind.
+
 ### What made the difference
 
 - Prefill attention by 8x8 matrix products (`simdgroup_matrix`): one
