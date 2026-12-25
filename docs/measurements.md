@@ -705,3 +705,64 @@ script printed the lines for 500 and 2000 and then ended without the
 lines for 6000 and without an error message (its exit code was not
 kept); a run with 4000 and 6000 only then finished and gave the table.
 Whether GPU memory was the cause of either is not known.
+
+## 7. Long contexts: freed temporaries and faster attention (`bench/longctx.jl`)
+
+All speeds are measured, with `uptime` at the end of the run (load
+averages 5 to 6 throughout, other jobs on the machine). Before = commit
+`2ae09c3`; after = `unit/longctx`. Memory is
+`Metal.device().currentAllocatedSize`.
+
+### Freeing the temporaries (measured, Qwen3-0.6B, GC disabled)
+
+`prefill!` of 2000 tokens and 64 generated tokens: before, 5536 MB
+above cache plus weights at the end; after, 0.0 MB at the end and a peak
+260 MB above (limits: 50 MB and 400 MB). In the benchmark the allocated
+size after a 2000-token prefill went from 8.03 GiB to 2.88 GiB.
+
+**Freeing buffers that a queued kernel still uses** (found by reading
+Metal.jl 1.13 and measured as correct): `Metal.COMMAND_API` is `:metal3`
+here, and a Metal 3 command buffer retains the buffers it encodes, so
+`unsafe_free!` right after the launch is safe; the old `synchronize` in
+`_free!` was not needed. With the Metal 4 API Metal.jl defers the release
+itself. `unsafe_free!` drops one reference only, so each reshape or view
+wrapper has to be freed too, or the memory stays. Live logits and greedy
+tokens were unchanged after the change (differences 6e-5 to 6e-4).
+Not tested: the Metal 4 API (this machine does not use it).
+
+### Speed
+
+| | before | after | uptime |
+|---|---|---|---|
+| 0.6B decode (`decode.jl`, 256 tokens after 180) | 131.4 tok/s | 155.9 tok/s | 16:43 / 16:44 |
+| 0.6B prefill 2000 | 1669 to 1812 tok/s | 5048 to 6272 tok/s | 16:43 / 16:44 |
+| 0.6B prefill 6000 | 665 tok/s | 4278 to 4288 tok/s | 16:44 |
+| 0.6B decode after 2000 | 75 tok/s | 127 tok/s | 16:43 / 16:44 |
+| 0.6B decode after 6000 | 41 tok/s | 88 tok/s | 16:44 |
+| 4B prefill 2000 | | 1137 to 1190 tok/s | 16:44 |
+| 4B prefill 6000 | 241 tok/s (section 6) | 933 to 958 tok/s | 16:45 |
+| 4B decode after 6000 | 19.5 tok/s (section 6) | 27.8 to 28.1 tok/s | 16:45 |
+| 4B decode (`decode.jl`) | | 36.4 tok/s | 16:48 |
+
+(0.6B "before" at 6000 is the run after the freeing change; the rest is
+the unmodified tree. The 4B before-numbers are those of section 6.) All
+targets are met: 0.6B decode 155.9 (135), prefill 6272 (1800), 4B prefill
+6000 at 933 (400), 4B decode after 6000 at 27.8 (26).
+
+### What made the difference
+
+- Prefill attention by 8x8 matrix products (`simdgroup_matrix`): one
+  layer at 6000 keys and 512 queries took 51.4 ms (0.6B, measured per op)
+  and 4.5 ms after; the scalar kernel was the whole prefill cost.
+- Decode attention with the keys cut into pieces: one query at 6000 keys
+  on 16 heads, 640 us before and about 220 us after (isolated timing, 8 kv
+  heads). Estimate, not measured on a bandwidth counter: the keys and
+  values are 24 MB per layer step at 6000 keys, so the 0.6B is not yet at
+  the memory limit.
+- Making `head_dim` a type parameter of the attention kernels: 2 to 4
+  times faster loops, measured in isolation. (Not understood in depth:
+  the guards in the loop were the cause by experiment.)
+
+Not done: a 16-bit KV cache (would halve the decode traffic of long
+contexts; not tried), so decode after 6000 tokens remains slower than
+decode at 180 tokens (28 against 36 tok/s on the 4B).

@@ -289,14 +289,20 @@ function attention_split_kernel!(
     acc = ntuple(_ -> 0f0, Val(ER))
     i   = lo + ks + Int32(1)
     while i <= hi
-        s    = simd_sum(kdot(qv, k, lane, g, i, hd, Int32(1)))
-        mnew = max(m, s)
+        # two keys at a time: two independent chains and one rescale
+        i1 = i + KS
+        s0 = simd_sum(kdot(qv, k, lane, g, i, hd, Int32(1)))
+        s1 = simd_sum(kdot(qv, k, lane, g, min(i1, hi), hd, Int32(1)))
+        s1 = i1 <= hi ? s1 : -Inf32
+        mnew = max(m, max(s0, s1))
         corr = exp(m - mnew)
-        p    = exp(s - mnew)
-        l    = l * corr + p
-        acc  = vstep(acc, v, lane, g, i, hd, Int32(1), corr, p)
+        p0   = exp(s0 - mnew)
+        p1   = exp(s1 - mnew)
+        l    = l * corr + (p0 + p1)
+        acc  = vstep(acc, v, lane, g, i, hd, Int32(1), corr, p0)
+        acc  = vstep(acc, v, lane, g, min(i1, hi), hd, Int32(1), 1f0, p1)
         m    = mnew
-        i   += KS
+        i    = i1 + KS
     end
 
     ms  = MtlThreadGroupArray(Float32, S)

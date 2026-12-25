@@ -114,10 +114,10 @@ function lLLM.rope!(
     return x
 end
 
-# A decode step has one query per head: cut the keys into pieces, each at
-# least 400 keys, so that about 160 threadgroups run, and none for a
-# context that is short (the merge costs a launch).
-split_pieces(n, kvh) = clamp(160 ÷ kvh, 1, n ÷ 400)
+# A decode step has one query per head: from 1024 keys on, cut the keys into
+# pieces of at least 256, so that about 160 threadgroups run. Below that the
+# merge costs more (a launch) than it gains.
+split_pieces(n, kvh) = n < 1024 ? 1 : clamp(160 ÷ kvh, 1, n ÷ 256)
 
 function lLLM.attention(
             q::MtlArray{Float32, 3}, k::MtlArray{Float32, 3},

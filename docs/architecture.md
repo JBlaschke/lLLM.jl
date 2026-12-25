@@ -557,6 +557,13 @@ arrays it replaces the same way. A view or reshape of a GPU array holds
 the memory too, and must be freed as well. `release!(ctx::Context)`
 (`generate.jl`) releases the cache and empties `tokens`.
 
+`_free!(A)` drops one reference to the memory of `A`, and `_free!(a, b,
+...)` does the same for each. It does not wait for the GPU: a command
+that is queued or running keeps the buffers it uses until it is done
+(section 15). `A` must not be used afterwards, and neither must a
+wrapper of it that was not freed too, since the buffer is gone when the
+last reference is.
+
 ## 13. `model.jl`
 
 ```julia
@@ -617,6 +624,14 @@ x += linear(down, swiglu(linear(gate, m), linear(up, m)))
 
 where `x += y` is `x = _add(x, y)` and "-> cache" is `_store!` (section 11).
 
+**Temporaries are freed as the pass goes** (`_free!`, section 12): every
+array that `forward!` made, and every reshape of one, is freed after its
+last use, including the ones that are only reshaped and the input of a
+sum. The result (the logits) belongs to the caller. If `trace` is given,
+the arrays it has been passed (`embed` and the output of each layer) are
+not freed, since the caller may keep them. A test
+(`test/test_metal_model.jl`) fails if a pass leaves arrays behind.
+
 and at the end `logits = linear(head, rmsnorm(x, final_norm))`. There
 are no biases. Tensor names in the file:
 `model.embed_tokens.weight`, `model.layers.<i>.input_layernorm.weight`,
@@ -669,8 +684,10 @@ generate(ctx, tokenizer, prompt_tokens;
   the context and `ctx.tokens` equal to what the cache holds.
 - `prefill!` and `generate` bring the logits to the CPU before they use
   them (`_host(logits)`, the identity for an `Array`; the Metal
-  extension adds a method that copies from the GPU), so `prefill!`
-  returns a `Vector{Float32}` and `sample` always sees one.
+  extension adds a method that copies from the GPU and frees the array
+  it is given), so `prefill!` returns a `Vector{Float32}` and `sample`
+  always sees one. The logits of the chunks of a prefill that are not the
+  last, and of the end token's step, are freed (`_free!`) unused.
 - `generate` prefills, then samples until an end token of the model
   (`ctx.model.config.eos_token_ids`, `:stop`), `max_tokens` (`:length`;
   0 is legal and returns after the prefill), a stop string
@@ -786,12 +803,38 @@ every call, which cost 40 µs in the attention kernel):
   1 simdgroup for 256 rows or fewer, else 4.
 - `rope_kernel!`, `swiglu_kernel!`, `add_kernel!`, `store_kernel!`,
   `embed_kernel!`: one thread per element.
+- `attention_split_kernel!` and `attention_merge_kernel!` (one query and
+  1024 keys or more): the keys are cut into pieces of at least 256, up to
+  `160 ÷ kv_heads` of them. A threadgroup of 16 simdgroups takes one
+  key-value head and one piece; the query heads that share the key-value
+  head (`heads ÷ kv_heads`, which must divide 16, else the next kernel is
+  used) take a simdgroup each per stream of keys, so that the keys are
+  read once for the group. Each piece leaves its weighted sum of values,
+  largest score and denominator in a small workspace; the merge kernel
+  combines them. Two keys per step.
 - `attention_kernel!` (one query, or `head_dim` above 128): a
   threadgroup per (query head, query position), with `S` simdgroups (16
   for one query, 4 otherwise). Each walks its share of the keys
   `1 : n - T + t` with an online softmax (a lane holds `head_dim / 32`
   components of the query and the output); the `S` partial results are
   combined in threadgroup memory.
+- `attention_mma_kernel!` (several queries, `head_dim` a multiple of 8 up
+  to 128): a threadgroup of 4 simdgroups per (query head, 32 queries), a
+  simdgroup per 8 queries. The scores of 8 queries against 32 keys are
+  four `8 x 8` matrix products per 8 components (`simdgroup_matrix`,
+  `Float32`), loaded straight from the arrays (the kernel gets their 2-D
+  reshapes `(head_dim * heads, T)` and `(head_dim * kv_heads, capacity)`;
+  the reshapes are freed after the launch). The weights go through
+  threadgroup memory: a lane takes one of the 8 queries and a quarter of
+  the keys, the maximum and the sum are shuffled between the 4 lanes of a
+  query, and the running sums so far are corrected by a product with a
+  diagonal matrix. Only the keys that all 8 queries of a block see are done
+  this way (keys `1 : 8 * floor(vis / 8)` with `vis` the visibility of the
+  first query), so no mask and no read past the filled part is needed; the
+  at most 15 keys after them are added query by query with the scalar
+  online softmax, continuing from the state of the first part. Queries
+  after `8 * (T ÷ 8)` (and all of them for `T < 8`) go to the next kernel,
+  which takes an offset of the first query.
 - `attention_block_kernel!` (several queries, `head_dim` up to 128): a
   threadgroup of 4 simdgroups per (query head, 4 queries). A simdgroup
   takes 32 keys at a time: lane `i` scores key `i0 + i`, the 32 weights
@@ -800,18 +843,29 @@ every call, which cost 40 µs in the attention kernel):
   2000-token prefill, because the first does a 5-step reduction and two
   `exp` per key.
 
-  **Neither has a score array**: prefill needs memory for the output only,
-  however long the chunk and the cache.
+  **None has a score array**: prefill needs memory for the output only,
+  however long the chunk and the cache (decode: a workspace of
+  `(head_dim + 2) * heads * pieces` floats). `head_dim` is a type
+  parameter of the attention kernels: read at run time from the array
+  size, the guards of the loops made them 2 to 4 times slower.
 
 No kernel synchronises with the CPU, and `forward!` allocates only the
-activations (a `similar` of a private array, about 2 µs). The only
+activations (a `similar` of a private array, about 2 µs) and frees them
+again (section 13). The ops free the reshapes they make themselves
+(`rmsnorm`, `linear` of one column, `attention`, `embed`'s index array).
+`_free!` does not synchronise either: Metal.jl 1.13 with the Metal 3
+command API (`Metal.COMMAND_API == :metal3`, the default on this machine)
+retains the buffers of a command buffer when the command is encoded, so a
+buffer that a queued kernel uses stays until the kernel is done, and
+`unsafe_free!` only drops one reference. With the Metal 4 API Metal.jl
+defers the release itself (`defer_release!` in `pool.jl`). The only
 synchronisation of a decode step is the copy of the logits.
 
 **What is not done.** There is no GPU argmax (the copy of the logits and
 `sample` cost 0.45 ms of 7 ms, `docs/measurements.md`), no 4-bit
 weights, no fused kernels beyond the above, and the prefill attention
-reads every key once per query, from memory that the other queries of
-its threadgroup do not share (`docs/measurements.md`, section 5).
+is still `Float32`: a 16-bit cache would halve the traffic of a decode
+step (`docs/measurements.md`, section 7).
 
 ## 16. `ext/lLLMsLLMExt/` (milestone 3)
 
