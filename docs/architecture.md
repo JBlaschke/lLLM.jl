@@ -972,7 +972,7 @@ models, `test/env_sllm/helpers.jl`), `test/live_sllm_local.jl`
 sLLM.jl>`, then `LLLM_SLLM=1 julia --project=test/env_sllm
 test/runtests.jl sllm`.
 
-## 17. `serve.jl`, `serve/` and `app/lllm.jl` (milestone 4)
+## 17. `serve.jl`, `serve/` and `app/lllm.jl` (milestone 3b)
 
 The process side of `docs/protocol.md`; read that for the wire format.
 Files: `serve/wire.jl` (error kinds, output lines, request validation),
