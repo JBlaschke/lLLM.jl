@@ -56,14 +56,30 @@ kind of bound on an NVIDIA card after its kernels were fused.
   10 threads). This is also why Jjama3.jl's README says sampling is
   slower with Metal than on the CPU.
 
-### What was not measured
+### Milestone 0: measured afterwards
 
-- A kernel that multiplies 4-bit weights. Whether it keeps most of the
-  byte rate decides whether 8B to 32B models are pleasant on 36 GB. This
-  is the first gate (milestone 0).
-- Attention over a growing cache, and a whole decode step.
-- Mapping a weights file and handing it to the GPU without a copy
-  (`unsafe_wrap(MtlArray, ...)` on memory from `Mmap`).
+`docs/measurements.md` has the numbers and what was tried; the probes
+are `bench/probe_q4.jl`, `bench/probe_mmap.jl` and `bench/probe_bf16.jl`.
+
+| Probe | Result |
+|---|---|
+| Matrix-vector product with 4-bit weights, a kernel in Julia, groups of 64 | 5.9e11 to 6.3e11 weights/s (330 to 360 GB/s of packed weights), against 1.84e11 for the `Float16` library product |
+| The same, as a decode bound for an 8B model | 72 to 77 tok/s; the gate was 25, the target of milestone 4 is 40 |
+| A memory-mapped file as an `MtlArray` (`unsafe_wrap`) | no copy, no page alignment needed, tensors at any offset that is a multiple of the element size; same product rate as a copied array; 22 MB added to the process instead of 1 GB |
+| A kernel that reads bfloat16 weights and converts as it goes | 1.84e11 weights/s, the rate of the `Float16` library product |
+
+So the gate is passed: the 4-bit kernel reads at about the memory rate
+of the machine, which makes it three times as fast per weight as
+16-bit weights. A safetensors file can be used where it lies, also a
+bfloat16 one, without a converted copy on disk or in memory.
+
+### What is still not measured
+
+- Attention over a growing cache, and a whole decode step. The numbers
+  above are for the matrix products alone.
+- Small matrices, the vocabulary projection, batches above one.
+- A weights file that is not yet in the page cache, and behaviour when
+  memory is short.
 - Metal.jl inside the compiled `sllm` executable (PackageCompiler).
 
 ### What exists already
@@ -218,7 +234,7 @@ context_window = 32768
 
 Each ends with something that runs and a number that is recorded.
 
-**0. Probes (days).** A 4-bit matrix-vector kernel in Julia, measured in
+**0. Probes (done, gate passed; see section 1).** A 4-bit matrix-vector kernel in Julia, measured in
 tokens per second for an 8B model; zero-copy mapping of a weights file;
 Metal.jl in a PackageCompiler application. *Gate:* if the 4-bit kernel
 stays under about 25 tok/s equivalent for 8B, the larger models are not
