@@ -767,6 +767,22 @@ with two runs for each length, then `decode.jl`; load averages 5 to 7,
 The allocated size is the same after all six contexts of a run: nothing
 is left behind.
 
+The opencode run of section 6 again (opencode 2.6.7, `sllm serve` with
+the `local` backend on the GPU, Qwen3-4B, thinking on; load averages 5
+to 6, 16:54 to 16:56), twice, both with the tool call and the right
+answer:
+
+| request | tokens in | from the cache | tokens out | time, section 6 | time now |
+|---|---|---|---|---|---|
+| first, server just started (loads the model, compiles the kernels) | 6173 | 0 | 375 | 52.4 s | 27.8 s |
+| first, model loaded | 6173 | 0 | 282 | 51.7 s (482 out) | 17.3 s |
+| second (the tool result) | 38 | 6456 | 134 | 6.6 s (103 out) | 5.6 s |
+
+The output lengths differ between the runs (sampling is not greedy
+here), so the times compare only roughly. A second conversation does not
+reuse the cache of the first: its 6173 tokens are prefilled again,
+although most of them (the system prompt and the tools) are the same.
+
 ### What made the difference
 
 - Prefill attention by 8x8 matrix products (`simdgroup_matrix`): one

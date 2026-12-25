@@ -283,7 +283,20 @@ merged. Not done here: lLLM in the compiled `sllm` (milestone 7). Found
 on the way: opencode's first request is about 6200 tokens and takes 50 s
 on the 4B, because prefill and decode both slow down with the length of
 the context; and a forward pass leaves its temporary GPU arrays to the
-garbage collector, several GB for each 512 tokens on the 4B.
+garbage collector, several GB for each 512 tokens on the 4B. Both are
+the subject of 3a.
+
+**3a. Long contexts (done).** Added after milestone 3 showed that an
+agent's first request, about 6200 tokens, took 50 s on the 4B and that
+a forward pass left its temporary GPU arrays to the collector. *Result*
+(`docs/measurements.md`, section 7): the temporaries are freed when the
+pass is done with them, so the allocated GPU memory is the weights plus
+the caches and nothing else; on the 4B at 6000 tokens the prefill went
+from 241 to 870 tok/s and the decode after it from 19.5 to 27 tok/s; the
+same opencode request now takes 17 s. Open: a 16-bit KV cache (decode
+after 6000 tokens is still slower than after 180: 27 against 36 tok/s),
+and a prefix shared between conversations (a new conversation prefills
+the same system prompt and tools again).
 
 **4. Quantized weights.** 8-bit and 4-bit, quantized by lLLM from
 safetensors and stored, or read from GGUF or MLX files (decision 3).
