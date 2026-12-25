@@ -479,3 +479,28 @@ Acceptance:
 - the offline suite passes (12780 pass and 3 broken before this unit,
   plus the new tests), in well under a minute; the metal tests still
   pass.
+
+Added while the unit was running (the user's request): section 9 of the
+protocol, `lllm serve --connect PATH`. `Sockets` (standard library) is
+now a dependency of lLLM and loaded in `src/lLLM.jl`. In addition to the
+above:
+
+- the state that outlives a connection (the loaded models, the options)
+  is apart from the state of one connection (requests, sessions and
+  their caches), so that `serve` on two streams and the connecting form
+  share everything but the loop around them;
+- offline tests, with the test process listening on a socket in a
+  temporary directory (keep the path short: a socket path has at most
+  about 100 bytes) and stand-in models: `ready` after connecting; a
+  turn; the test closes the connection, a running stream is stopped,
+  `lllm` connects again, writes `ready` again, the loader was called
+  once only and the session's cache is gone (`cached_tokens` 0);
+  started before anybody listens, it connects when the listener
+  appears; `shutdown` ends it; `--connect` on the command line reaches
+  it;
+- live: `bin/lllm serve --connect` connects to the test's listener and
+  answers a turn on Qwen3-0.6B; after the test closes the connection and
+  accepts the next, a turn starts without loading the model again (its
+  time to the first piece is in the report); the process ends on
+  `shutdown` with exit code 0, and on SIGTERM.
+

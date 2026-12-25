@@ -14,7 +14,7 @@ files.
 module lLLM
 
 import JSON
-using LinearAlgebra, Mmap, Random, Unicode
+using LinearAlgebra, Mmap, Random, Sockets, Unicode
 
 include("safetensors.jl")
 include("sampling.jl")
