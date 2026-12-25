@@ -290,3 +290,163 @@ in Julia (inferred from the safetensors format, not tested).
 | 4-bit product | 5.9e11 to 6.3e11 weights/s (g = 64), 5.5e11 to 5.8e11 (g = 32), 330 to 360 GB/s | gate 2.0e11 met (3x); 3.3e11 met (1.8x); library `Float16` 1.8e11 |
 | mapped file as `MtlArray` | works without a copy, read-only included, any offset aligned to the element type | steady rate equal to a copy; 1 GB less private memory |
 | bfloat16 product | 1.85e11 weights/s, equal to the `Float16` library product | uses the file as it is |
+
+## 4. Metal.jl in a compiled application (`bench/app_probe/`)
+
+Date: 25 December 2026. Branch `unit/appprobe`. Apple M4 Max, macOS 26,
+Julia 1.13.4, Metal.jl 1.13.0, PackageCompiler 2.4.5 (resolved from the
+`build/` environment). The probe is a package `MetalAppProbe` (dependencies:
+Metal, `LinearAlgebra`, `Printf`) with `julia_main()::Cint`. It prints the
+Metal.jl version, `Metal.functional()` and the device; multiplies a `Float16`
+`MtlArray` matrix with a vector by the library `mul!` and checks the result
+against a CPU product; compiles and runs a hand-written `@metal` kernel (one
+thread per output, the plain kernel of `bench/feasibility_probe.jl` without
+unrolling) and checks it; runs a second kernel (`saxpy!`, `Int32`) that the
+precompile run never executes, with a constant `k` that can be changed on
+the command line (`--novel=<k>`) so that its GPU code is new to each process;
+times a 1 GB `Float16` product (8 matrices of 16384 by 4096). It returns 0
+only if all checks pass. Mirrored from `sllm`: `incremental = false`,
+`filter_stdlibs = true`, a precompile execution file that calls the same code
+(on small sizes, `--small`). Not mirrored: Comonicon (the app is built with
+`PackageCompiler.create_app` directly), so Comonicon's own code and the
+`[sources]` entry for the package are not part of the test.
+
+Commands (repository root; the output directory is outside the repository):
+
+    julia --project=bench/app_probe -e 'using Pkg; Pkg.instantiate()'
+    julia --project=bench/app_probe/build -e 'using Pkg; Pkg.instantiate()'
+    OUT=/private/var/folders/_1/4wfvp9l93ln8l9rfqbv8qm_w0000gp/T/opencode/lllm-appprobe-build
+    /usr/bin/time -l julia --project=bench/app_probe/build \
+        bench/app_probe/build.jl $OUT
+    $OUT/MetalAppProbe/bin/MetalAppProbe                  # all checks
+    $OUT/MetalAppProbe/bin/MetalAppProbe --novel=11       # new GPU code
+    $OUT/MetalAppProbe/bin/MetalAppProbe --functional     # start-up only
+    julia --project=bench/app_probe -e 'using MetalAppProbe; MetalAppProbe.main()'
+
+The other agent's CPU tests ran on the machine throughout. The first runs
+were on a quiet machine; later ones, at a load average of 28, are marked
+"busy". Compare only numbers of the same kind.
+
+### Build (measured)
+
+| | Build 1 | Build 2 | Build 3 (final probe) |
+|---|---|---|---|
+| result | success | success | success |
+| wall time | 260 s | 150 s | 161 s |
+| peak resident memory (`time -l`) | 8.8 GB | 9.9 GB | 8.7 GB |
+| app directory | 961 MB | 962 MB | 975 MB |
+| note | packages not yet precompiled for this environment (105 s of the 260 s) | probe with `saxpy!` | probe with `--novel` |
+
+`incremental = false, filter_stdlibs = true` built at the first attempt; the
+variants `filter_stdlibs = false` and `incremental = true` were not needed and
+not tried (the script accepts `nofilter` and `incremental`). The 13 GB that
+the sllm README gives for its image is more than this probe needed (8.7 to
+9.9 GB); the probe is a much smaller program. The app directory holds
+`lib/julia/sys.dylib` (575 MB), the bundled artifacts (282 MB; 266 MiB listed
+by PackageCompiler: `LLVMGPU_jll`, `pocl_standalone_jll`,
+`SPIRV_LLVM_Backend_jll`, `LLVMDowngrader_jll`, `SLEEF_jll` and others, mostly
+for the other GPU back ends of Metal's dependencies) and the Julia libraries.
+`sllm` is 439 MB without Metal.jl, so Metal.jl adds about 0.5 GB (inferred
+from the two sizes, not from a build of `sllm` with Metal).
+
+### Run (measured)
+
+All runs `PASS`, exit status 0. Matrix sizes: 1024 by 512 for the first
+three rows; errors against the CPU, relative: library 2e-4 to 4e-4
+(`Float16` output), kernel 0 (`Float32`).
+
+| Quantity | Compiled app | `julia --project=bench/app_probe` |
+|---|---|---|
+| Metal.jl, device | 1.13.0, M4 Max, `functional` true | same |
+| first library `mul!` (includes loading) | 0.075 to 0.10 s (quiet) | 0.23 to 0.35 s |
+| later library `mul!`, 1024 by 512 | 0.00016 s | 0.00016 s |
+| first call of the hand-written kernel (compiled in the image) | 0.010 to 0.015 s | 0.011 to 0.026 s |
+| later call of it | 0.0003 to 0.0006 s | 0.0006 s |
+| first call of the kernel not in the precompile run | 0.08 to 0.16 s | 0.07 to 0.19 s |
+| the same kernel in a second process | 0.0105 s (once) to 0.06 s (busy) | 0.027 s |
+| 1 GB `Float16` product, quiet | 331 to 373 GB/s (7 runs) | 357, 369 GB/s |
+| 1 GB `Float16` product, busy | 225 to 245 GB/s | 97 to 244 GB/s |
+| `--functional` only, quiet | 0.34 to 0.36 s | not measured quiet |
+| `--functional` only, busy | 0.66 to 0.87 s | 2.4 to 3.3 s (`using Metal; Metal.functional()`) |
+| whole run, quiet | 3.0 s | 6 s (first, with compile) |
+| first start of a fresh build | 8 to 23 s | |
+
+The plain `julia` reference for the product on a quiet machine is about
+370 GB/s (section 3); the compiled app reaches the same, 331 to 373 GB/s. The
+compiled app runs with one thread by default; `JULIA_NUM_THREADS=10` made no
+difference to the rate.
+
+### Relocation and depot (measured)
+
+| Test | Result |
+|---|---|
+| run from `/` and from `/usr` | PASS |
+| directory moved to another path (`mv`), run from `/usr` | PASS, all numbers as before |
+| `JULIA_DEPOT_PATH` and `HOME` both pointing to empty directories | PASS, 320 GB/s on that run (236 busy); both directories were still empty afterwards |
+| `env -i` (no environment at all) | PASS |
+| `otool -L` of the executable | `@rpath/libjulia*.dylib` and `libSystem`, nothing outside the bundle |
+
+So the artifacts that Metal.jl needs at run time (`LLVMDowngrader_jll`,
+`LLVMGPU_jll` and the others) are taken from `share/julia/artifacts` inside
+the app, not from `~/.julia`. `sys.dylib` still contains about 7600 strings
+with `/Users/johannes.blaschke/.julia` (source paths in the image: inferred
+to be debug and method location data, since the empty-depot run worked).
+Metal.jl needs no external Metal toolchain: it writes AIR itself and the
+operating system links it into a pipeline (read from the Metal.jl source, not
+tested separately); the probe ran on a machine with Xcode tools, and a machine
+without them was not tried.
+
+### GPU code in the image (measured, interpreted)
+
+A kernel run during the precompile execution costs 0.010 s at its first call
+in every new process, equal across five runs and across the two executables,
+so it is stored in the system image and not compiled again. A kernel that the
+precompile run did not execute (`saxpy!`) needs 0.06 to 0.19 s at its first
+call in a new process. Metal.jl 1.13 has no on-disk kernel cache of its own
+that was found (grep of the Metal.jl source for a disk cache; runs with an
+empty depot behaved the same); it keeps compiled kernels in package and system images. When the same
+new kernel was run a second time in a new process, the first call took 0.027 s
+(plain `julia`) or 0.06 to 0.085 s (app, busy), against 0.10 to 0.19 s the
+first time; the likely cause is a cache of the operating system's shader
+compiler (Metal.jl's source says the system's shader cache is keyed on the
+library contents), not verified. Consequence for lLLM: compile the decode and
+prefill kernels for the real model types during the precompile run, and keep
+the kernel set free of data-dependent type parameters; a missed kernel costs
+about 0.1 s once per process, not a failure.
+
+### Warnings (measured)
+
+- `jlopt: WARNING: failed to create target machine for 'x86_64-unknown-linux-gnu'`
+  8 times while Julia precompiled `JuliaIR` (a dependency of Metal.jl), in
+  every build; harmless, not from the application.
+- The linker prints `ld: warning: reexported library with install name
+  '@rpath/libunwind.1.dylib' ... couldn't be matched`; the app runs. (The
+  sllm build is likely to print the same; not checked.)
+- No `--trim` was used and none was tried. No warning about missing
+  artifacts, no Gatekeeper or signature dialog (the signature of the
+  executable was not examined).
+- The first start of a newly built app took 8 to 23 s against 3 s for later
+  starts (the sllm README reports 9 s too); cause not investigated, probably
+  the first-load checks of the operating system.
+
+### Verdict
+
+Measured: Metal.jl 1.13 works inside an executable built by
+`PackageCompiler.create_app` with `incremental = false` and
+`filter_stdlibs = true`. The library `Float16` product and a hand-written
+`@metal` kernel are correct, the 1 GB product runs at the plain `julia` rate
+(about 370 GB/s on a quiet machine), the app starts in about 0.35 s, and it
+runs after being moved and with empty `JULIA_DEPOT_PATH` and `HOME`.
+Kernels compiled during the precompile run are kept in the image.
+
+So lLLM's GPU backend can be shipped inside the compiled `sllm` as far as
+this probe shows. Caveats: the app grows by about 0.5 GB; the build needs
+about 9 to 10 GB of memory for this small app (`sllm` itself needs more: the
+README says 13 GB); kernels not exercised by the precompile run compile at
+run time (0.1 s each, once per process); a user needs a Mac with Apple
+silicon (the build must be made on one, since the precompile run uses the
+GPU: it did here). Not tested, so not claimed: the Comonicon build route and
+`sllm`'s own `[sources]` layout, a machine without Xcode, an app on another
+Mac than the build machine, `incremental = true`, `filter_stdlibs = false`,
+a GitHub runner build (macOS runners have no GPU access that was checked),
+and a code-signed or notarised release.

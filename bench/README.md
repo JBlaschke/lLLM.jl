@@ -19,9 +19,29 @@ machine adds noise; the probes take the best of 10 runs.
 | `julia -t 10 --project=bench bench/probe_q4.jl <name> ...` | chosen variants; names are printed by `sweep`, for example `simd-u64-nw2-c1-s4-Float32` | 10 s |
 | `julia -t 10 --project=bench bench/probe_mmap.jl` | memory-mapped weights as `MtlArray` | about 15 s; writes and then deletes a 1.07 GB file under `/private/var/folders/_1/4wfvp9l93ln8l9rfqbv8qm_w0000gp/T/opencode/lllm-probes-scratch/`; needs about 1.5 GB of free disk |
 | `julia -t 10 --project=bench bench/probe_bf16.jl` | product on bfloat16 weights | about 10 s |
+| see below | Metal.jl in an executable built by PackageCompiler (`bench/app_probe/`) | build 2.5 to 4.5 min, 9 to 10 GB of memory, 1 GB of disk; run 3 s |
 
 Variant names of `probe_q4.jl`: `simd-u<bits>-nw<N>-c<C>-s<S>-<acc>` is a
 simdgroup-per-output kernel reading words of `<bits>` bits, `N` words per
 lane and step, `C` outputs per simdgroup, `S` simdgroups per threadgroup,
 accumulating in `<acc>`; `thread-32-t<T>-<acc>` is one thread per output
 with `T` threads per group.
+
+## app_probe
+
+`bench/app_probe/` is a package `MetalAppProbe` with a `julia_main`, and
+`build.jl` builds it as an application with `incremental = false`,
+`filter_stdlibs = true` and a precompile execution file, as `sllm` is built.
+PackageCompiler lives in its own environment, `bench/app_probe/build`. The
+output goes outside the repository, and the build needs about 1 GB of disk
+and 10 GB of memory; delete the output afterwards.
+
+    julia --project=bench/app_probe -e 'using Pkg; Pkg.instantiate()'
+    julia --project=bench/app_probe/build -e 'using Pkg; Pkg.instantiate()'
+    OUT=/private/var/folders/_1/4wfvp9l93ln8l9rfqbv8qm_w0000gp/T/opencode/lllm-appprobe-build
+    julia --project=bench/app_probe/build bench/app_probe/build.jl $OUT
+    $OUT/MetalAppProbe/bin/MetalAppProbe            # exit status 0 and PASS
+    $OUT/MetalAppProbe/bin/MetalAppProbe --novel=7  # new GPU code
+
+Arguments of `build.jl` after the output directory: `incremental`,
+`nofilter`. Results: `docs/measurements.md`, section 4.
