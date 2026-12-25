@@ -774,12 +774,16 @@ answer:
 
 | request | tokens in | from the cache | tokens out | time, section 6 | time now |
 |---|---|---|---|---|---|
-| first, server just started (loads the model, compiles the kernels) | 6173 | 0 | 375 | 52.4 s | 27.8 s |
-| first, model loaded | 6173 | 0 | 282 | 51.7 s (482 out) | 17.3 s |
+| first, server just started (loads the model, compiles the kernels) | 6173 | 0 | 375 | 50.4 or 52.4 s | 27.8 or 29.9 s |
+| first, model loaded | 6173 | 0 | 282 | 50.9 or 51.7 s (482 out) | 16.8 or 17.3 s |
 | second (the tool result) | 38 | 6456 | 134 | 6.6 s (103 out) | 5.6 s |
 
-The output lengths differ between the runs (sampling is not greedy
-here), so the times compare only roughly. A second conversation does not
+opencode sends two requests at the start of a run (the server's log
+shows two new sessions; the second is presumably for the title), and
+they wait for the same generation lock, so the log has two times for
+the first step and does not say which is which. The output lengths
+differ between the runs (sampling is not greedy here), so the times
+compare only roughly. A second conversation does not
 reuse the cache of the first: its 6173 tokens are prefilled again,
 although most of them (the system prompt and the tools) are the same.
 
