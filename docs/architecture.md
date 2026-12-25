@@ -623,23 +623,74 @@ end
 
 generate(ctx, tokenizer, prompt_tokens;
     max_tokens = 1024, sampling = SamplingParams(), rng = default_rng(),
-    stop = String[], on_text = nothing, should_stop = nothing
+    stop = String[], on_text = nothing, should_stop = nothing,
+    chunk = 512
 ) -> GenerationResult
 ```
 
 - `prefill!` makes the context hold exactly `tokens`: it keeps the
   longest common prefix of `tokens` and `ctx.tokens`, truncates the
-  cache to it, and runs the rest in chunks. When nothing is left to
-  run, it steps back one token, because the logits of the last position
-  are needed.
+  cache to it, and runs the rest in chunks of at most `chunk`. When
+  nothing is left to run (the context holds these tokens, or a longer
+  list that starts with them) it steps back one token and runs that
+  again, because the logits of the last position are needed. Empty
+  `tokens`, `chunk < 1` and more tokens than the model's `max_positions`
+  raise `ArgumentError` before anything changes. `tokens` may be
+  `ctx.tokens` itself. A chunk is appended to `ctx.tokens` only after
+  `forward!` has returned, and `forward!` changes the cache only when it
+  succeeds, so an error (or an interrupt) leaves the chunks before it in
+  the context and `ctx.tokens` equal to what the cache holds.
 - `generate` prefills, then samples until an end token of the model
-  (`:stop`), `max_tokens` (`:length`), a stop string (`:stop_sequence`;
-  the text is cut before it and never delivered to `on_text`), or
-  `should_stop()` returning true, checked between tokens
-  (`:interrupted`). Generated tokens are appended to the context, so
-  the next turn of the conversation reuses them.
-- `on_text(piece)` receives complete UTF-8 text as it is produced, held
-  back only as far as a stop string could still begin.
+  (`ctx.model.config.eos_token_ids`, `:stop`), `max_tokens` (`:length`;
+  0 is legal and returns after the prefill), a stop string
+  (`:stop_sequence`) or `should_stop()` returning true (`:interrupted`).
+  `max_tokens` is checked first, then the room in the context, then
+  `should_stop`, before each token (also before the first). A stop string
+  may be split over tokens and may begin inside a token; the text is cut
+  before it and no part of it is ever passed to `on_text`. `stop` may be
+  one string; an empty stop string raises `ArgumentError`.
+- **Every sampled token is run through the model and appended to the
+  context**, also the last one before `max_tokens` or a stop string, so
+  `result.tokens` is always a part of `ctx.tokens` and the next turn
+  reuses all of it (at the price of one decode step at the end).
+- **The end token is appended to the context** (when there is room), not
+  to `result.tokens` or `result.text`: the next turn's prompt has
+  `<|im_end|>` after the answer, so one more token is reused.
+- **The model's limit.** A prompt longer than `max_positions` raises
+  `ArgumentError`. Generation ends with `:length` as soon as the context
+  holds `max_positions` tokens, so `max_tokens` is effectively capped by
+  `max_positions - length(prompt)`; this check comes before sampling, so
+  an end token the model would have produced in the full context is not
+  seen. The capacity of the cache is no limit: it grows (section 12).
+- **Text.** The text is made with `Detokenizer(tokenizer; skip_special =
+  false)`, so it is `decode` of `result.tokens` (up to a stop string):
+  added tokens, special or not, appear literally. `<think>`, `</think>`,
+  `<tool_call>` are in the text, as `StreamParser` needs them. The end
+  tokens never are (they are not pushed), but another special token that
+  the model generates, such as `<|endoftext|>` when it is not an end
+  token, is written out. An unfinished UTF-8 sequence at the end becomes
+  U+FFFD (`flush!`).
+- `on_text(piece)` receives complete, valid UTF-8 text as it is
+  produced, never an empty piece, held back only as far as the end of the
+  text could still be the beginning of a stop string (the longest such
+  suffix). The pieces joined are exactly `result.text`. Text held back
+  when generation ends for another reason is released first.
+- `prompt_tokens` is `length(prompt_tokens)`; `cached_tokens` is the
+  length of the common prefix of the prompt and the context before the
+  call, also when the whole prompt was cached (then one of them is run
+  again). `prefill_seconds` is the time of `prefill!`; `decode_seconds`
+  the rest, including the callbacks.
+- A model type other than `Model` works if it has `forward!(model, cache,
+  tokens)` returning the logits of the last position, `KVCache(model;
+  capacity)` and `model.config` (the tests use a scripted stand-in).
+  `chunk` is an addition to the first contract.
+- **Reuse across turns in Qwen3.** The template renders an assistant
+  turn before the last user message without its `<think>` block, also an
+  empty one, so with `thinking = false` the prompt of turn 2 agrees with
+  the context of turn 1 only up to `<|im_start|>assistant\n`, not
+  through the answer (measured: 15 of 19 tokens). Reuse of the answer
+  needs a prompt that contains the generated tokens, for example a turn
+  that follows the end token directly.
 
 ## 15. `ext/lLLMMetalExt.jl` (planned)
 
