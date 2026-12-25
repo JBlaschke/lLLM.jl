@@ -1,0 +1,12 @@
+name = "MetalAppProbe"
+uuid = "5d1c7a0e-3f4b-4c52-9a8e-6b2f1d0c7e11"
+version = "0.1.0"
+
+[deps]
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+
+[compat]
+Metal = "1.13"
+julia = "1.11"
