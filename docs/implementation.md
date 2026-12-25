@@ -32,6 +32,8 @@ The contracts between the pieces are in `docs/architecture.md`.
   (`config.json`, `generation_config.json`, `tokenizer.json`,
   `tokenizer_config.json`, `model.safetensors`, 1.5 GB, bfloat16).
   Do not download other models: the disk has about 6 GB free.
+  (Later units: Qwen/Qwen3-4B is in the cache too, and the disk has
+  more room; still do not download without being told to.)
 - Scratch files go under
   `/private/var/folders/_1/4wfvp9l93ln8l9rfqbv8qm_w0000gp/T/opencode/`,
   and large ones are deleted when you finish.
@@ -325,3 +327,57 @@ Acceptance:
   valid JSON arguments, and the following request with the tool result
   gets an answer that uses it; `cache_read_tokens` is reported;
 - sLLM's whole unit suite passes with the changes.
+
+## Wave 4 (one unit; milestones 2 and 3 are complete)
+
+### Unit `longctx`: GPU memory and long contexts
+
+Read `docs/measurements.md`, sections 5 and 6, first. An agent's first
+request is about 6000 tokens, and there the GPU model has two faults.
+
+Owns: `ext/lLLMMetalExt/`, `test/test_metal_*.jl`,
+`test/live_metal_*.jl`, `bench/decode.jl`, a new `bench/longctx.jl`, a
+new section 7 of `docs/measurements.md`, sections 11 to 15 of
+`docs/architecture.md`. May change `src/model.jl`, `src/cache.jl`,
+`src/generate.jl` and `src/ops/reference.jl` as little as the work
+needs, with the CPU results unchanged. Not `ext/lLLMsLLMExt/`.
+
+Part 1, memory (must). A forward pass leaves every temporary GPU array
+to Julia's collector, which does not see their size: 3.7 GB after one
+1501-token prompt on the 0.6B, and by the array sizes about 4.6 GB for
+each 512-token chunk on the 4B. They are to be freed when the pass no
+longer needs them (`_free!`, see section 12 of the architecture; a
+view or reshape of a GPU array holds the memory too), or not allocated
+at all.
+
+Part 2, speed with a long context. On the 4B, prefill falls from 557
+tok/s at 2000 tokens to 241 at 6000, and decode from 33 tok/s to 19.5.
+Find where the time goes and reduce it. Candidates, to be measured and
+not assumed: a prefill attention that shares the keys between queries
+(matrix products instead of one pass over the keys for each query); a
+16-bit KV cache read as `Float32` (half the traffic of a decode step
+and half the memory of a session), if the results stay within the
+tolerances below.
+
+Safety: the machine is shared and restarted once during a long-prompt
+run on the 4B. Develop on the 0.6B. Print
+`Metal.device().currentAllocatedSize` beside what you measure. Run the
+4B only when part 1 is done, one process at a time, and stop if the
+allocated size passes 16 GB.
+
+Acceptance:
+
+- memory, 0.6B, measured with the collector disabled around the calls:
+  a `prefill!` of 2000 tokens followed by 64 generated tokens leaves the
+  allocated size within 50 MB of what the context's cache and the
+  weights account for; the peak during it is within 400 MB of that;
+- a test in `test/test_metal_model.jl` that fails if the temporaries of
+  `forward!` are left behind again;
+- the offline suite, the metal tests and the live metal tests pass, the
+  live logits still within the tolerance of `live_metal_model.jl` and
+  greedy generation still equal to the recorded tokens;
+- speed, quiet machine, `uptime` beside every number, before and after
+  in one table: 0.6B decode and 2000-token prefill not slower than
+  section 5 (135 tok/s, 1800 tok/s); 4B prefill of 6000 tokens at 400
+  tok/s or better; 4B decode after 6000 tokens at 26 tok/s or better.
+  If a target is not reached, say what limits it, with numbers.
