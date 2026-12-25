@@ -751,9 +751,11 @@ load_model(dir; device = :metal) -> Model      # arrays are MtlArrays
 A bfloat16 or Float16 file is not copied: the bytes of the mapped file
 become a Metal buffer (`unsafe_wrap(MtlArray, ...)`, as measured in
 `docs/measurements.md`, section 2) and are viewed as `BFloat16` (a
-`reinterpret`). The offsets of the tensors in the file must be
-multiples of 4 bytes (the kernels read two weights per 32-bit word);
-real model files are. A Float32 file (the test models) is rounded to
+`reinterpret`). The kernels read two weights per 32-bit word, so this
+needs the tensor to start at a multiple of 4 bytes in the file, as in
+the model files seen so far; a tensor that does not is copied to the
+GPU instead. A matrix with an odd number of inputs raises
+`ArgumentError`. A Float32 file (the test models) is rounded to
 `Float16`, and a value that does not fit raises `FormatError`.
 Activations are private to the GPU: with `Metal.allowscalar(false)` a
 scalar index is an error and the CPU never reads memory that a running

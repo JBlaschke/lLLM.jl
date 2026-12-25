@@ -257,10 +257,18 @@ two regex libraries classify differently (U+180E, two letters of
 Unicode 16). On the CPU the reference decodes at about 20 tokens per
 second on a quiet machine.
 
-**2. On the GPU.** The same in `Float16` on Metal with library products
+**2. On the GPU (done).** The same in `Float16` on Metal with library products
 first, then fused kernels. *Done when* Qwen3-0.6B and Qwen3-4B decode at
 half their bound or better (0.6B: 100 tok/s; 4B: 23 tok/s) and results
-match the reference.
+match the reference. *Result* (`docs/measurements.md`, section 5):
+Qwen3-0.6B decodes at 135 tok/s and prefills 2000 tokens at 1800 tok/s;
+Qwen3-4B decodes at 34 tok/s and prefills at 400 to 500 tok/s. The
+logits of the 0.6B are within 2.3e-4 of `transformers`, and greedy
+generation equals it token for token. The weights are the bfloat16 file
+as it lies, mapped and not copied, and everything computed is `Float32`,
+in kernels written in Julia; nothing is fused yet. The 0.6B is limited
+by the number of kernel launches (about 560 a step), the 4B by memory
+traffic (290 of about 370 GB/s).
 
 **3. An sLLM provider.** The extension, the chat template, the stream
 parser for tool calls and reasoning, stop conditions, usage, the three

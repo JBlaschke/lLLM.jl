@@ -485,6 +485,14 @@ after the prefill kernel, 15:21; the others at 15:17 and 15:19):
     Qwen/Qwen3-4B: decode 34.5 tok/s (256 tokens after 180), prefill 408.0 tok/s (2000), load 0.7 s, memory 1.0 GiB; 15:19  up 15 days, 14:11, 71 users, load averages: 6.51 5.82 7.21
     Qwen/Qwen3-0.6B: decode 135.7 tok/s (256 tokens after 180), prefill 1823.0 tok/s (2000), load 0.7 s, memory 1.01 GiB; 15:21  up 15 days, 14:14, 71 users, load averages: 5.54 5.79 7.02
 
+Run again after the merge into `main`, by the reviewer (default 5 runs):
+
+    Qwen/Qwen3-0.6B: decode 135.1 tok/s (256 tokens after 180), prefill 1846.0 tok/s (2000), load 0.7 s, memory 1.01 GiB; 15:26  up 15 days, 14:18, 71 users, load averages: 4.57 5.12 6.37
+    Qwen/Qwen3-4B: decode 34.0 tok/s (256 tokens after 180), prefill 513.0 tok/s (2000), load 0.7 s, memory 0.98 GiB; 15:27  up 15 days, 14:19, 71 users, load averages: 6.28 5.54 6.42
+
+The 4B prefill differs between the two runs (408 and 513 tok/s) and
+nobody has looked at why.
+
 Memory: the maxrss is small because the weights are the mapped file, which
 the process does not count (they sit in the file cache, 1.2 GB and 8 GB).
 `footprint` of the process after a short 4B run showed 2.4 GB (the

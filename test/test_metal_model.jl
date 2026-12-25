@@ -104,6 +104,25 @@ end
         got  = forward!(g, KVCache(g), ids)
         want = forward!(cpu, KVCache(cpu), ids)
         @test maxdiff(got, want) < 1e-3
+
+        # 6 bytes in front put every matrix at 2 modulo 4 in the file,
+        # where the kernels cannot read it as 32-bit words: it is copied
+        shifted = joinpath(tmp, "shifted")
+        mkdir(shifted)
+        cp(joinpath(dir, "config.json"), joinpath(shifted, "config.json"))
+        write_safetensors(
+            joinpath(shifted, "model.safetensors"),
+            Pair{String, Any}["0.pad" => Float16[1, 2, 3], tensors...]
+        )
+        moved = open_weights(shifted)
+        @test moved["model.embed_tokens.weight"].offset % 4 == 2
+        g = load_model(shifted; device = :metal)
+        @test g.embed isa MtlMatrix{Float16}
+        @test maxdiff(forward!(g, KVCache(g), ids), want) < 1e-3
+        @test maxdiff(
+            forward!(g, KVCache(g), ids; all_logits = true),
+            forward!(cpu, KVCache(cpu), ids; all_logits = true)
+        ) < 1e-3
     end
 end
 

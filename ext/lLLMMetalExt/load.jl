@@ -5,6 +5,13 @@
 # same way. A Float32 or Float64 file (the test models) is rounded to
 # Float16. Norm weights are small and become Float32 arrays.
 
+# The kernels read two weights as one 32-bit word, so a tensor that does
+# not start at a multiple of 4 bytes cannot be used where it lies.
+function _on_gpu(raw::Array)
+    UInt(pointer(raw)) % 4 == 0 && return unsafe_wrap(MtlArray, raw)
+    return MtlArray(raw)
+end
+
 function _matrix(w, name, dims...)
     haskey(w, name) || throw(FormatError("tensor $name is missing"))
     info = w[name]
@@ -12,10 +19,14 @@ function _matrix(w, name, dims...)
         "tensor $name has size $(Tuple(reverse(info.shape))), " *
         "expected $dims"
     ))
+    iseven(dims[1]) || throw(ArgumentError(
+        "tensor $name has $(dims[1]) inputs; device :metal needs an " *
+        "even number"
+    ))
     if info.dtype == :BF16
-        return reinterpret(BF16, unsafe_wrap(MtlArray, raw_tensor(w, name)))
+        return reinterpret(BF16, _on_gpu(raw_tensor(w, name)))
     elseif info.dtype == :F16
-        return unsafe_wrap(MtlArray, raw_tensor(w, name))
+        return _on_gpu(raw_tensor(w, name))
     end
     x = tensor(w, name, Float32)
     maximum(abs, x) <= floatmax(Float16) || throw(FormatError(
