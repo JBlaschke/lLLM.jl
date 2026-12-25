@@ -345,13 +345,9 @@ struct TextEvent      <: ParseEvent; text::String end
 struct ReasoningEvent <: ParseEvent; text::String end
 struct ToolCallEvent  <: ParseEvent; call::ToolCall end
 
-StreamParser(family::Symbol)
+StreamParser(family::Symbol; reasoning = false)
 feed!(p::StreamParser, text) -> Vector{ParseEvent}
 finish!(p::StreamParser) -> Vector{ParseEvent}
-```
-
-```julia
-StreamParser(family::Symbol; reasoning = false)
 ```
 
 `reasoning = true` starts the stream inside a thinking block, for a
