@@ -114,6 +114,11 @@ function lLLM.rope!(
     return x
 end
 
+# A decode step has one query per head: cut the keys into pieces, each at
+# least 400 keys, so that about 160 threadgroups run, and none for a
+# context that is short (the merge costs a launch).
+split_pieces(n, kvh) = clamp(160 ÷ kvh, 1, n ÷ 400)
+
 function lLLM.attention(
             q::MtlArray{Float32, 3}, k::MtlArray{Float32, 3},
             v::MtlArray{Float32, 3}, n::Integer
@@ -131,19 +136,33 @@ function lLLM.attention(
     ))
     out = similar(q)
     scale = 1f0 / sqrt(Float32(hd))
-    if T == 1 || hd > 128
+    pieces = T == 1 && 16 % (heads ÷ kvh) == 0 ? split_pieces(n, kvh) : 1
+    if pieces > 1
+        ws = alloc(hd + 2, heads, pieces)
+        launch(
+            attention_split_kernel!,
+            ws, q, k, v, Int32(n), scale,
+            Val(heads ÷ kvh), Val(16), Val(cld(hd, 32)), Val(hd);
+            threads = 512, groups = (kvh, pieces)
+        )
+        launch(
+            attention_merge_kernel!, out, ws;
+            threads = 32cld(hd, 32), groups = heads
+        )
+        Metal.unsafe_free!(ws)
+    elseif T == 1 || hd > 128
         S = T == 1 ? 16 : 4
         launch(
             attention_kernel!,
             out, q, k, v, Int32(n), Int32(heads ÷ kvh), scale,
-            Val(S), Val(cld(hd, 32));
+            Val(S), Val(cld(hd, 32)), Val(hd);
             threads = 32S, groups = (heads, T)
         )
     else
         launch(
             attention_block_kernel!,
             out, q, k, v, Int32(n), Int32(heads ÷ kvh), scale,
-            Val(cld(hd, 32));
+            Val(cld(hd, 32)), Val(hd);
             threads = 128, groups = (heads, cld(T, 4))
         )
     end

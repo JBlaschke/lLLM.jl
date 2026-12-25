@@ -171,18 +171,21 @@ end
     return
 end
 
+# `HD`, the head dimension, is a type parameter in the three attention
+# kernels: with a run-time value the guards of `kdot` and `vstep` made the
+# loops four times slower.
 # Causal attention of one query (head j, position t) per threadgroup of S
 # simdgroups. Each simdgroup walks its share of the visible keys with an
 # online softmax (a lane holds ER of the head_dim components), and the
 # partial results are combined through threadgroup memory. No score array.
 function attention_kernel!(
-            out, q, k, v, n, group, scale, ::Val{S}, ::Val{ER}
-        ) where {S, ER}
+            out, q, k, v, n, group, scale, ::Val{S}, ::Val{ER}, ::Val{HD}
+        ) where {S, ER, HD}
     lane = Int32(thread_index_in_simdgroup()) - Int32(1)
     sg   = Int32(simdgroup_index_in_threadgroup()) - Int32(1)
     j    = Int32(threadgroup_position_in_grid().x)
     t    = Int32(threadgroup_position_in_grid().y)
-    hd   = Int32(size(q, 1))
+    hd   = Int32(HD)
     T    = Int32(size(q, 3))
     g    = (j - Int32(1)) ÷ group + Int32(1)
     vis  = n - T + t
@@ -231,6 +234,128 @@ function attention_kernel!(
     return
 end
 
+@inline function split_combine!(
+            ws, acs, ms, den, mx, hh, ::Val{GS}, ::Val{S}, j, sp, hd, lane,
+            e, ::Val{ER}
+        ) where {GS, S, ER}
+    if e <= ER
+        c   = component(lane, e)
+        tot = 0f0
+        for s in hh + Int32(1):Int32(GS):Int32(S)
+            tot += exp(@inbounds(ms[s]) - mx) * @inbounds acs[s, c]
+        end
+        if c <= hd
+            @inbounds ws[c, j, sp] = tot
+        end
+        split_combine!(
+            ws, acs, ms, den, mx, hh, Val(GS), Val(S), j, sp, hd, lane,
+            e + 1, Val(ER)
+        )
+    end
+    return
+end
+
+# Attention of one query (decode), with the keys cut into pieces. A
+# threadgroup of S simdgroups takes one key-value head and one piece: the
+# `GS` query heads that share the key-value head read its keys together (a
+# simdgroup per head and key stream), so that the keys are read from memory
+# once for the group. A long context then keeps the whole GPU busy. The
+# piece's result is not divided by the softmax denominator: `ws[:, j, piece]`
+# holds the weighted sum of the values, and `ws[hd + 1]` and `ws[hd + 2]`
+# the largest score and the denominator, for `attention_merge_kernel!`.
+function attention_split_kernel!(
+            ws, q, k, v, n, scale, ::Val{GS}, ::Val{S}, ::Val{ER}, ::Val{HD}
+        ) where {GS, S, ER, HD}
+    lane = Int32(thread_index_in_simdgroup()) - Int32(1)
+    sg   = Int32(simdgroup_index_in_threadgroup()) - Int32(1)
+    g    = Int32(threadgroup_position_in_grid().x)
+    sp   = Int32(threadgroup_position_in_grid().y)
+    pieces = Int32(size(ws, 3))
+    hd   = Int32(HD)
+    hh   = sg % Int32(GS)
+    ks   = sg ÷ Int32(GS)
+    j    = (g - Int32(1)) * Int32(GS) + hh + Int32(1)
+    KS   = Int32(S ÷ GS)
+    len  = (n + pieces - Int32(1)) ÷ pieces
+    lo   = (sp - Int32(1)) * len
+    hi   = min(lo + len, n)
+
+    qv = ntuple(Val(ER)) do e
+        c = component(lane, e)
+        c <= hd ? @inbounds(q[c, j, Int32(1)]) * scale : 0f0
+    end
+    m   = -Inf32
+    l   = 0f0
+    acc = ntuple(_ -> 0f0, Val(ER))
+    i   = lo + ks + Int32(1)
+    while i <= hi
+        s    = simd_sum(kdot(qv, k, lane, g, i, hd, Int32(1)))
+        mnew = max(m, s)
+        corr = exp(m - mnew)
+        p    = exp(s - mnew)
+        l    = l * corr + p
+        acc  = vstep(acc, v, lane, g, i, hd, Int32(1), corr, p)
+        m    = mnew
+        i   += KS
+    end
+
+    ms  = MtlThreadGroupArray(Float32, S)
+    ls  = MtlThreadGroupArray(Float32, S)
+    acs = MtlThreadGroupArray(Float32, (S, 32 * ER))
+    if lane == Int32(0)
+        @inbounds ms[sg + Int32(1)] = m
+        @inbounds ls[sg + Int32(1)] = l
+    end
+    stash!(acs, acc, sg, lane, Int32(1))
+    threadgroup_barrier(Metal.MemoryFlagThreadGroup)
+    if sg < Int32(GS)
+        # the simdgroups of head `sg` are sg, sg + GS, ...
+        mx = -Inf32
+        for s in sg + Int32(1):Int32(GS):Int32(S)
+            mx = max(mx, @inbounds ms[s])
+        end
+        den = 0f0
+        for s in sg + Int32(1):Int32(GS):Int32(S)
+            den += exp(@inbounds(ms[s]) - mx) * @inbounds ls[s]
+        end
+        split_combine!(
+            ws, acs, ms, den, mx, sg, Val(GS), Val(S), j, sp, hd, lane,
+            Int32(1), Val(ER)
+        )
+        if lane == Int32(0)
+            @inbounds ws[hd + Int32(1), j, sp] = mx
+            @inbounds ws[hd + Int32(2), j, sp] = den
+        end
+    end
+    return
+end
+
+# out[:, j] from the pieces of `attention_split_kernel!`; thread per
+# component, threadgroup per head.
+function attention_merge_kernel!(out, ws)
+    c      = Int32(thread_position_in_threadgroup().x)
+    j      = Int32(threadgroup_position_in_grid().x)
+    hd     = Int32(size(out, 1))
+    pieces = Int32(size(ws, 3))
+    mx     = -Inf32
+    for sp in Int32(1):pieces
+        mx = max(mx, @inbounds ws[hd + Int32(1), j, sp])
+    end
+    den = 0f0
+    tot = 0f0
+    for sp in Int32(1):pieces
+        w    = exp(@inbounds(ws[hd + Int32(1), j, sp]) - mx)
+        den += w * @inbounds ws[hd + Int32(2), j, sp]
+        if c <= hd
+            tot += w * @inbounds ws[c, j, sp]
+        end
+    end
+    if c <= hd
+        @inbounds out[c, j, Int32(1)] = tot / den
+    end
+    return
+end
+
 @inline function simd_max(v::Float32)
     v = max(v, simd_shuffle_xor(v, 0x10))
     v = max(v, simd_shuffle_xor(v, 0x08))
@@ -259,14 +384,14 @@ end
 # components. A threadgroup is 4 simdgroups: 4 consecutive queries of one
 # head. No score array.
 function attention_block_kernel!(
-            out, q, k, v, n, group, scale, ::Val{ER}
-        ) where {ER}
+            out, q, k, v, n, group, scale, ::Val{ER}, ::Val{HD}
+        ) where {ER, HD}
     lane = Int32(thread_index_in_simdgroup()) - Int32(1)
     sg   = Int32(simdgroup_index_in_threadgroup()) - Int32(1)
     j    = Int32(threadgroup_position_in_grid().x)
     t    = (Int32(threadgroup_position_in_grid().y) - Int32(1)) * Int32(4) +
         sg + Int32(1)
-    hd   = Int32(size(q, 1))
+    hd   = Int32(HD)
     T    = Int32(size(q, 3))
     g    = (j - Int32(1)) ÷ group + Int32(1)
     vis  = t <= T ? n - T + t : Int32(0)
