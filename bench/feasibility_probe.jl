@@ -2,10 +2,11 @@
 # products, and a matrix-vector kernel written in Julia, which is what a
 # pure-Julia engine would build on (and extend to quantized weights).
 #
-# Needs Metal.jl 1.13 or later, in an environment of its own:
+# Needs Metal.jl 1.13 or later; bench/Project.toml requires it. From the
+# repository root:
 #
-#     julia --project=@lllm-probe -e 'using Pkg; Pkg.add(name = "Metal", version = "1.13")'
-#     julia -t 10 --project=@lllm-probe bench/feasibility_probe.jl
+#     julia --project=bench -e 'using Pkg; Pkg.instantiate()'
+#     julia -t 10 --project=bench bench/feasibility_probe.jl
 using Metal, LinearAlgebra, Printf
 using Base.ScopedValues
 
