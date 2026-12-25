@@ -583,3 +583,138 @@ end
         IOBuffer(), IOBuffer(); max_context = 0
     )
 end
+
+#______________________________________________________________________________
+# Connecting to a client that listens on a socket (protocol.md, section 9)
+#
+
+using Sockets
+
+# A short path: a socket path has at most about 100 bytes.
+function socket_in(dir)
+    path = joinpath(dir, "l.sock")
+    @assert ncodeunits(path) < 100 "socket path too long: $path"
+    return path
+end
+
+# The listener side: waits for a connection and wraps it as a Client whose
+# server task is the connecting function.
+function accept_client(listener, server::Task; timeout = 30.0)
+    sock = nothing
+    t = @async accept(listener)
+    status = timedwait(() -> istaskdone(t), timeout)
+    status == :ok || error("nobody connected")
+    sock = fetch(t)
+    return attach(sock, sock, server)
+end
+
+@testset "connecting to a client: ready, a turn, a lost connection" begin
+    mktempdir() do dir
+        path     = socket_in(dir)
+        listener = Sockets.listen(path)
+        model    = Scripted()
+        loader, loads = stand_ins("scripted" => model)
+        server = @async serve_connect(path; device = "cpu", loader, interval = 0.05)
+        try
+            c = accept_client(listener, server)
+            ready = wait_line(l -> get(l, "event", "") == "ready", c)
+            @test ready["pid"] == getpid()
+            @test ready["protocol"] == 1
+
+            turn!(model, "Hello, friend.")
+            lines = ask(c, generate_request("a", [user("Hi")]; session = "s"))
+            @test joined(lines, "text") == "Hello, friend."
+            turn!(model, "Hello, friend.")
+            lines = ask(c, generate_request("a2", [user("Hi")]; session = "s"))
+            @test terminal(lines)["usage"]["cached_tokens"] > 0
+
+            # the connection breaks during a slow stream
+            turn!(model, join(("word$i " for i in 1:50)))
+            reached, go = hold!(model; at = 4)
+            send(c, generate_request("slow", [user("go")]; session = "s2"))
+            take!(reached)
+            close(c.input)
+            sleep(0.1)
+            put!(go, true)
+            wait(c.reader)
+
+            c2 = accept_client(listener, server)
+            wait_line(l -> get(l, "event", "") == "ready", c2)
+            @test !istaskdone(server)
+            @test c2.lines[1]["pid"] == getpid()
+            r = terminal(ask(c2, Dict("id" => "st", "op" => "status")))
+            @test r["sessions"] == 0
+            @test r["cache_bytes"] == 0
+            @test (r["running"], r["waiting"]) == (0, 0)
+            @test r["loaded"] == ["scripted"]
+
+            model.hook = nothing
+            turn!(model, "Hello, friend.")
+            lines = ask(c2, generate_request("b", [user("Hi")]; session = "s"))
+            @test terminal(lines)["usage"]["cached_tokens"] == 0
+            @test loads == [("scripted", :cpu)]
+            # nothing of the old connection reached the new one
+            @test all(l -> get(l, "id", "b") in ("st", "b"), c2.lines)
+
+            r = terminal(ask(c2, Dict("id" => "bye", "op" => "shutdown")))
+            @test r["event"] == "result"
+            @test timedwait(() -> istaskdone(server), 30.0) == :ok
+            wait(server)
+            wait(c2.reader)
+            @test isempty(c.bad) && isempty(c2.bad)
+        finally
+            close(listener)
+            istaskdone(server) || schedule(server, InterruptException(); error = true)
+        end
+    end
+end
+
+@testset "started before anybody listens" begin
+    mktempdir() do dir
+        path   = socket_in(dir)
+        model  = Scripted()
+        loader, _ = stand_ins("scripted" => model)
+        server = @async serve_connect(path; device = "cpu", loader, interval = 0.1)
+        sleep(0.3)
+        @test !istaskdone(server)
+        listener = Sockets.listen(path)
+        try
+            t0 = time()
+            c = accept_client(listener, server; timeout = 5.0)
+            @test time() - t0 < 2.0
+            wait_line(l -> get(l, "event", "") == "ready", c)
+            ask(c, Dict("id" => "bye", "op" => "shutdown"))
+            @test timedwait(() -> istaskdone(server), 30.0) == :ok
+            wait(server)
+        finally
+            close(listener)
+            istaskdone(server) || schedule(server, InterruptException(); error = true)
+        end
+    end
+end
+
+@testset "main connects with --connect" begin
+    mktempdir() do dir
+        path     = socket_in(dir)
+        listener = Sockets.listen(path)
+        model    = Scripted()
+        loader, _ = stand_ins("scripted" => model)
+        code = Ref(-1)
+        server = @async code[] = lLLM.main(
+            ["serve", "--connect", path, "--device", "cpu"];
+            loader, interval = 0.05
+        )
+        try
+            c = accept_client(listener, server)
+            wait_line(l -> get(l, "event", "") == "ready", c)
+            ask(c, Dict("id" => "bye", "op" => "shutdown"))
+            @test timedwait(() -> istaskdone(server), 30.0) == :ok
+            wait(server)
+            @test code[] == 0
+        finally
+            close(listener)
+        end
+    end
+    @test quietly(() -> lLLM.main(["serve", "--connect"])) == 2
+    @test quietly(() -> lLLM.main(["serve", "--connect="])) == 2
+end

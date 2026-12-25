@@ -23,13 +23,8 @@ mutable struct _Request
     cancelled::Threads.Atomic{Bool}
 end
 
-# `state` is a condition variable and its lock: it guards everything below
-# it, and `wait(state)` is how a request waits for its turn. `out_lock`
-# makes every output line whole.
-mutable struct _Server
-    output::IO
-    out_lock::ReentrantLock
-    broken::Bool                    # the output is gone
+# What outlives a connection: the options and the models that are loaded.
+mutable struct _Shared
     device::Symbol                  # where models are loaded now
     auto::Bool                      # `device` may fall back to the CPU
     memory_bytes::Int
@@ -37,8 +32,21 @@ mutable struct _Server
     models_dir::String
     loader::Any
     gpu_bytes::Any
-    state::Threads.Condition
     models::Dict{String,_Loaded}
+    calls::Threads.Atomic{Int}
+    nonce::String
+end
+
+# The state of one connection: its requests, sessions and their caches.
+# `state` is a condition variable and its lock: it guards everything below
+# it, and `wait(state)` is how a request waits for its turn. `out_lock`
+# makes every output line whole.
+mutable struct _Server
+    shared::_Shared
+    output::IO
+    out_lock::ReentrantLock
+    broken::Bool                    # the output is gone
+    state::Threads.Condition
     sessions::Dict{String,_SessionState}
     busy::Set{String}               # sessions with an unfinished generate
     requests::Dict{String,_Request} # unfinished generate requests
@@ -46,9 +54,15 @@ mutable struct _Server
     running::Union{Nothing,_Request}
     tasks::Vector{Task}
     tick::Int
-    calls::Int
-    nonce::String
     stopping::Bool
+end
+
+function _Server(shared::_Shared, output::IO)
+    return _Server(
+        shared, output, ReentrantLock(), false, Threads.Condition(),
+        Dict{String,_SessionState}(), Set{String}(), Dict{String,_Request}(),
+        _Request[], nothing, Task[], 0, false
+    )
 end
 
 const _PROTOCOL = 1
@@ -83,7 +97,7 @@ end
 # an error then, and later models go to the CPU directly.
 function _load_from_disk(srv::_Server, native::String)
     dir = try
-        model_dir(native; cache = srv.models_dir)
+        model_dir(native; cache = srv.shared.models_dir)
     catch err
         err isa ArgumentError || rethrow()
         throw(_bad("invalid model name: $(err.msg)"))
@@ -91,11 +105,11 @@ function _load_from_disk(srv::_Server, native::String)
     dir === nothing && return nothing
     tokenizer = load_tokenizer(dir)
     try
-        return (load_model(dir; device = srv.device), tokenizer)
+        return (load_model(dir; device = srv.shared.device), tokenizer)
     catch err
-        if srv.auto && srv.device == :metal && !(err isa InterruptException)
+        if srv.shared.auto && srv.shared.device == :metal && !(err isa InterruptException)
             @warn "the GPU did not load the model; using the CPU" exception = err
-            srv.device = :cpu
+            srv.shared.device = :cpu
             return (load_model(dir; device = :cpu), tokenizer)
         end
         rethrow()
@@ -104,12 +118,12 @@ end
 
 # The model `native`, loaded once. Called with the GPU turn.
 function _load!(srv::_Server, native::String)
-    loaded = lock(() -> get(srv.models, native, nothing), srv.state)
+    loaded = lock(() -> get(srv.shared.models, native, nothing), srv.state)
     loaded === nothing || return loaded
-    found = if srv.loader === nothing
+    found = if srv.shared.loader === nothing
         _load_from_disk(srv, native)
     else
-        srv.loader(native, srv.device)
+        srv.shared.loader(native, srv.shared.device)
     end
     found === nothing && throw(_ServeError(
         :not_found, "model `$native` is not in the cache"
@@ -118,15 +132,15 @@ function _load!(srv::_Server, native::String)
     config = model.config
     loaded = _Loaded(model, tokenizer, config.family, config.max_positions)
     lock(srv.state) do
-        srv.models[native] = loaded
+        srv.shared.models[native] = loaded
     end
     return loaded
 end
 
 # Positions a conversation may fill: the model's, or `max_context` if less.
 function _limit(srv::_Server, loaded::_Loaded)
-    srv.max_context === nothing && return loaded.limit
-    return min(loaded.limit, srv.max_context)
+    srv.shared.max_context === nothing && return loaded.limit
+    return min(loaded.limit, srv.shared.max_context)
 end
 
 #______________________________________________________________________________
@@ -155,7 +169,7 @@ end
 # reuse its cache.
 function _enforce_budget!(srv::_Server, keep)
     total = sum(st -> _cache_bytes(st.ctx), values(srv.sessions); init = 0)
-    total <= srv.memory_bytes && return nothing
+    total <= srv.shared.memory_bytes && return nothing
     running = srv.running === nothing ? nothing : srv.running.params.session
     victims = [
         (name, st) for (name, st) in srv.sessions
@@ -163,7 +177,7 @@ function _enforce_budget!(srv::_Server, keep)
     ]
     sort!(victims; by = v -> v[2].last_used)
     for (name, st) in victims
-        total <= srv.memory_bytes && break
+        total <= srv.shared.memory_bytes && break
         total -= _cache_bytes(st.ctx)
         _drop_cache!(st)
         delete!(srv.sessions, name)
@@ -223,8 +237,8 @@ function _await_turn!(srv::_Server, req::_Request)
 end
 
 function _new_call_id!(srv::_Server)
-    n = lock(() -> (srv.calls += 1), srv.state)
-    return string("call_", srv.nonce, "_", n)
+    n = Threads.atomic_add!(srv.shared.calls, 1) + 1
+    return string("call_", srv.shared.nonce, "_", n)
 end
 
 # What goes to the client while a turn runs.
@@ -420,13 +434,13 @@ end
 #
 
 function _models_result(srv::_Server)
-    names  = list_models(srv.models_dir)
-    loaded = lock(() -> collect(keys(srv.models)), srv.state)
+    names  = list_models(srv.shared.models_dir)
+    loaded = lock(() -> collect(keys(srv.shared.models)), srv.state)
     entries = [
         _obj(
             "name"           => name,
             "context_window" => _context_window(
-                srv.models_dir, srv.max_context, name
+                srv.shared.models_dir, srv.shared.max_context, name
             ),
             "loaded"         => name in loaded
         ) for name in names
@@ -450,15 +464,16 @@ function _status_result(srv::_Server, id)
     device, loaded, sessions, bytes, running, waiting = lock(srv.state) do
         held = [st for st in values(srv.sessions) if st.ctx !== nothing]
         (
-            srv.device, sort!(collect(keys(srv.models))), length(held),
+            srv.shared.device, sort!(collect(keys(srv.shared.models))),
+            length(held),
             sum(st -> _cache_bytes(st.ctx), held; init = 0),
             srv.running === nothing ? 0 : 1, length(srv.queue)
         )
     end
     gpu = nothing
-    if device == :metal && srv.gpu_bytes !== nothing
+    if device == :metal && srv.shared.gpu_bytes !== nothing
         gpu = try
-            Int(srv.gpu_bytes())
+            Int(srv.shared.gpu_bytes())
         catch err
             err isa InterruptException && rethrow()
             nothing
@@ -467,7 +482,7 @@ function _status_result(srv::_Server, id)
     return _obj(
         "id" => id, "event" => "result", "device" => String(device),
         "loaded" => loaded, "sessions" => sessions, "cache_bytes" => bytes,
-        "budget_bytes" => srv.memory_bytes, "gpu_bytes" => gpu,
+        "budget_bytes" => srv.shared.memory_bytes, "gpu_bytes" => gpu,
         "running" => running, "waiting" => waiting
     )
 end
@@ -590,25 +605,81 @@ function _stop!(srv::_Server)
     return nothing
 end
 
+# True when the loop ended by a `shutdown` request, false when the input
+# ended or broke.
 function _read_loop(srv::_Server, input::IO)
-    while !eof(input)
-        line = readline(input)
-        _handle!(srv, line) || break
+    try
+        while !eof(input)
+            line = readline(input)
+            _handle!(srv, line) || return true
+        end
+    catch err
+        err isa Base.IOError || rethrow()
     end
-    return nothing
+    return false
 end
 
-# Drop every cache and model, so that the GPU memory comes back.
-function _free_all!(srv::_Server)
+# Drop every cache, and the models too if `models`, so that the GPU memory
+# comes back.
+function _free_all!(srv::_Server; models::Bool = true)
     lock(srv.state) do
         for st in values(srv.sessions)
             _drop_cache!(st)
         end
         empty!(srv.sessions)
-        empty!(srv.models)
+        models && empty!(srv.shared.models)
     end
     GC.gc()
     return nothing
+end
+
+# One connection: `ready`, then requests until `shutdown` or the end of the
+# input. Every generation has ended, and every cache is freed, when it
+# returns (the models stay unless `models`). True after `shutdown`.
+function _serve_stream!(
+            shared::_Shared, input::IO, output::IO; models::Bool = true
+        )
+    srv = _Server(shared, output)
+    _emit!(srv, _obj(
+        "event" => "ready", "protocol" => _PROTOCOL, "version" => _version(),
+        "device" => String(shared.device), "pid" => getpid()
+    ))
+    # An interactive thread, when there is one, so that no generation can
+    # keep the reader from answering `status` and `cancel`.
+    pool   = Threads.nthreads(:interactive) > 0 ? :interactive : :default
+    reader = Threads.@spawn pool _read_loop(srv, input)
+    try
+        return fetch(reader)
+    finally
+        _stop!(srv)
+        _free_all!(srv; models)
+    end
+end
+
+function _shared(
+            device, memory_gb, max_context, models_dir, loader, gpu_bytes
+        )
+    device = String(device)
+    device in ("auto", "metal", "cpu") || throw(ArgumentError(
+        "`device` must be auto, metal or cpu, got `$device`"
+    ))
+    (isfinite(memory_gb) && memory_gb > 0) || throw(ArgumentError(
+        "`memory_gb` must be positive"
+    ))
+    if max_context !== nothing && max_context < 1
+        throw(ArgumentError("`max_context` must be positive"))
+    end
+    if device == "metal" && loader === nothing && !_metal_loaded()
+        throw(ArgumentError("device metal needs Metal.jl, which is not loaded"))
+    end
+    actual = device == "cpu" ? :cpu :
+        device == "metal" ? :metal : _metal_loaded() ? :metal : :cpu
+    return _Shared(
+        actual, device == "auto", round(Int, memory_gb * 1024^3),
+        max_context === nothing ? nothing : Int(max_context),
+        String(models_dir), loader, gpu_bytes, Dict{String,_Loaded}(),
+        Threads.Atomic{Int}(0), string(rand(UInt32); base = 16, pad = 8)
+    )
 end
 
 """
@@ -642,44 +713,67 @@ function serve(
             loader                               = nothing,
             gpu_bytes                            = nothing
         )
-    device = String(device)
-    device in ("auto", "metal", "cpu") || throw(ArgumentError(
-        "`device` must be auto, metal or cpu, got `$device`"
-    ))
-    (isfinite(memory_gb) && memory_gb > 0) || throw(ArgumentError(
-        "`memory_gb` must be positive"
-    ))
-    if max_context !== nothing && max_context < 1
-        throw(ArgumentError("`max_context` must be positive"))
-    end
-    if device == "metal" && loader === nothing && !_metal_loaded()
-        throw(ArgumentError("device metal needs Metal.jl, which is not loaded"))
-    end
-    actual = device == "cpu" ? :cpu :
-        device == "metal" ? :metal : _metal_loaded() ? :metal : :cpu
-    srv = _Server(
-        output, ReentrantLock(), false, actual, device == "auto",
-        round(Int, memory_gb * 1024^3),
-        max_context === nothing ? nothing : Int(max_context),
-        String(models_dir), loader, gpu_bytes,
-        Threads.Condition(), Dict{String,_Loaded}(),
-        Dict{String,_SessionState}(), Set{String}(),
-        Dict{String,_Request}(), _Request[], nothing, Task[], 0, 0,
-        string(rand(UInt32); base = 16, pad = 8), false
+    shared = _shared(
+        device, memory_gb, max_context, models_dir, loader, gpu_bytes
     )
-    _emit!(srv, _obj(
-        "event" => "ready", "protocol" => _PROTOCOL, "version" => _version(),
-        "device" => String(actual)
-    ))
-    # An interactive thread, when there is one, so that no generation can
-    # keep the reader from answering `status` and `cancel`.
-    pool   = Threads.nthreads(:interactive) > 0 ? :interactive : :default
-    reader = Threads.@spawn pool _read_loop(srv, input)
-    try
-        wait(reader)
-    finally
-        _stop!(srv)
-        _free_all!(srv)
-    end
+    _serve_stream!(shared, input, output)
     return nothing
+end
+
+"""
+    serve_connect(path; interval = 1.0, device = "auto", memory_gb = 8,
+        max_context = nothing, models_dir = hf_cache_dir(),
+        loader = nothing, gpu_bytes = nothing)
+
+Speak the protocol on the Unix domain socket at `path`, where a client
+listens (`docs/protocol.md`, section 9). While nobody listens it tries again
+every `interval` seconds and says so once on standard error. When a
+connection ends without `shutdown`, every generation is stopped, every
+session's cache is freed, the loaded models stay, and it connects again.
+Returns after a `shutdown` request. The other keywords are those of
+[`serve`](@ref).
+"""
+function serve_connect(
+            path::AbstractString;
+            interval::Real                       = 1.0,
+            device::Union{AbstractString,Symbol} = "auto",
+            memory_gb::Real                      = 8,
+            max_context::Union{Nothing,Integer}  = nothing,
+            models_dir::AbstractString           = hf_cache_dir(),
+            loader                               = nothing,
+            gpu_bytes                            = nothing
+        )
+    shared = _shared(
+        device, memory_gb, max_context, models_dir, loader, gpu_bytes
+    )
+    told = false
+    while true
+        sock = try
+            Sockets.connect(String(path))
+        catch err
+            err isa Base.IOError || rethrow()
+            if !told
+                println(
+                    stderr, "lllm: nobody listens at ", path,
+                    "; trying again every second"
+                )
+                told = true
+            end
+            sleep(interval)
+            continue
+        end
+        told = false
+        println(stderr, "lllm: connected")
+        done = try
+            _serve_stream!(shared, sock, sock; models = false)
+        finally
+            close(sock)
+        end
+        if done
+            empty!(shared.models)
+            GC.gc()
+            return nothing
+        end
+        println(stderr, "lllm: the connection ended; connecting again")
+    end
 end

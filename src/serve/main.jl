@@ -1,8 +1,8 @@
 # The command line of `lllm`. The contract is docs/protocol.md, section 7.
 
 const _USAGE = """
-usage: lllm serve [--device auto|metal|cpu] [--memory-gb N] [--max-context N]
-                  [--models-dir DIR]
+usage: lllm serve [--connect PATH] [--device auto|metal|cpu] [--memory-gb N]
+                  [--max-context N] [--models-dir DIR]
        lllm models [--json] [--models-dir DIR] [--max-context N]
        lllm --version
 """
@@ -14,10 +14,11 @@ struct _Command
     max_context::Union{Nothing,Int}
     models_dir::Union{Nothing,String}
     json::Bool
+    connect::Union{Nothing,String}
 end
 
-const _SERVE_OPTIONS  = ("--device", "--memory-gb", "--max-context",
-    "--models-dir")
+const _SERVE_OPTIONS  = ("--connect", "--device", "--memory-gb",
+    "--max-context", "--models-dir")
 const _MODELS_OPTIONS = ("--json", "--models-dir", "--max-context")
 
 function _positive_int(key, text)
@@ -41,10 +42,10 @@ function _parse_args(args)
     isempty(args) && throw(ArgumentError("no command"))
     name = String(args[1])
     name in ("--version", "-V") && return _Command(
-        "version", "auto", 8.0, nothing, nothing, false
+        "version", "auto", 8.0, nothing, nothing, false, nothing
     )
     name in ("--help", "-h", "help") && return _Command(
-        "help", "auto", 8.0, nothing, nothing, false
+        "help", "auto", 8.0, nothing, nothing, false, nothing
     )
     allowed = name == "serve" ? _SERVE_OPTIONS :
         name == "models" ? _MODELS_OPTIONS :
@@ -54,6 +55,7 @@ function _parse_args(args)
     max_context = nothing
     models_dir  = nothing
     json        = false
+    connect     = nothing
     i = 2
     while i <= length(args)
         arg = String(args[i])
@@ -75,7 +77,12 @@ function _parse_args(args)
                 ))
                 value = String(args[i])
             end
-            if key == "--device"
+            if key == "--connect"
+                isempty(value) && throw(ArgumentError(
+                    "`--connect` needs a path"
+                ))
+                connect = String(value)
+            elseif key == "--device"
                 value in ("auto", "metal", "cpu") || throw(ArgumentError(
                     "`--device` must be auto, metal or cpu, got `$value`"
                 ))
@@ -90,7 +97,9 @@ function _parse_args(args)
         end
         i += 1
     end
-    return _Command(name, device, memory_gb, max_context, models_dir, json)
+    return _Command(
+        name, device, memory_gb, max_context, models_dir, json, connect
+    )
 end
 
 function _partition(s::AbstractString, sep::AbstractString)
@@ -137,18 +146,18 @@ end
 
 """
     main(args; input = stdin, output = stdout, gpu_bytes = nothing,
-        loader = nothing) -> Int
+        loader = nothing, interval = 1.0) -> Int
 
 The `lllm` command (`docs/protocol.md`, section 7): `serve`, `models
 [--json]` and `--version`. Returns the exit code: 0 on success, 2 for a
 wrong command line (the message goes to standard error), 1 for any other
 failure. `serve` reads requests from `input` and writes to `output`, which
 nothing else may write to; `app/lllm.jl` makes sure of that. `gpu_bytes`
-and `loader` are those of `serve`.
+and `loader` are those of `serve`; `interval` is that of `serve_connect`.
 """
 function main(
             args; input::IO = stdin, output::IO = stdout,
-            gpu_bytes = nothing, loader = nothing
+            gpu_bytes = nothing, loader = nothing, interval = 1.0
         )
     cmd = try
         _parse_args(args)
@@ -166,14 +175,18 @@ function main(
         elseif cmd.name == "models"
             _list_models(cmd, output)
         else
-            serve(
-                input, output;
+            options = (
                 device      = cmd.device,
                 memory_gb   = cmd.memory_gb,
                 max_context = cmd.max_context,
                 models_dir  = something(cmd.models_dir, hf_cache_dir()),
                 loader, gpu_bytes
             )
+            if cmd.connect === nothing
+                serve(input, output; options...)
+            else
+                serve_connect(cmd.connect; interval, options...)
+            end
         end
         flush(output)
         return 0

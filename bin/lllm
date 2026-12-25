@@ -13,4 +13,4 @@ while [ -h "$self" ]; do
 done
 root=$(cd "$(dirname "$self")/.." && pwd)
 exec "${LLLM_JULIA:-julia}" --project="$root/app" --startup-file=no \
-    -t "${LLLM_THREADS:-4},1" "$root/app/lllm.jl" "$@"
+    -t "${LLLM_THREADS:-2},1" "$root/app/lllm.jl" "$@"

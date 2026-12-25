@@ -844,3 +844,37 @@ cancel of a running generation took 0.017 s; `gpu_bytes` after releasing
 three sessions was 1218215936, equal to the baseline after load (1922859008
 with the three caches, 704643072 bytes of KV cache); the child exited 0
 after the input was closed, and standard output held protocol lines only.
+
+### Threads of `bin/lllm` (`LLLM_THREADS`)
+
+`LLLM_THREADS=N` gives `julia -t N,1`. One run each on the 0.6B
+(`bench/serve.jl --runs 5`), two on the 4B (`--runs 4`), decode in tok/s
+through the pipe, best of the runs. The machine was not quiet: other
+agents' jobs gave load averages of 7 to 19 (the `uptime` of each run is
+in the last column), and the GPU was shared, so the 4B ran at about half
+of the 35 tok/s of the table above. Treat differences below 10 % as noise.
+
+| N | 0.6B | load | 4B, run 1 | 4B, run 2 | load (4B) |
+|---|---|---|---|---|---|
+| 1  | 76.3 | 7.6  | 17.8 | 18.7 | 8.7, 11.1 |
+| 2  | 85.3 | 10.9 | 17.0 | 18.3 | 13.7, 11.3 |
+| 4  | 83.6 | 8.9  | 17.1 | 16.4 | 13.7, 17.5 |
+| 8  | 78.6 | 10.2 | 16.1 | 16.6 | 19.4, 15.9 |
+| 10 | 83.0 | 10.0 | 17.3 | 18.1 | 17.3, 17.0 |
+
+There is no trend with the thread count on the 4B; on the 0.6B only N = 1
+is lower (76 against 79 to 85), which is within the spread of the other
+runs. Decode on the GPU is one thread issuing kernels; the other threads
+serve the reader and the output. The default is 2 (one more than the
+smallest count, which was a little lower on the 0.6B). The CPU
+device would use more threads: set `LLLM_THREADS` for it.
+
+### Over a socket (`lllm serve --connect`, `test/live_serve_connect.jl`)
+
+0.6B, load average 7.5. First piece of text for a short greedy request:
+10.7 s on the first connection (loads the model, compiles the kernels),
+0.22 s on the next connection to the same process (model still loaded;
+the session caches were freed with the first connection). `shutdown`:
+exit code 0. A second child sent SIGTERM ended with termination signal
+15 (no exit code); no process was left. SIGINT of a child that waits for a
+listener: exit status 130.

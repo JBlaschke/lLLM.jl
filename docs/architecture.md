@@ -983,9 +983,34 @@ Files: `serve/wire.jl` (error kinds, output lines, request validation),
 serve(input::IO, output::IO; device = "auto", memory_gb = 8.0,
       max_context = nothing, models_dir = hf_cache_dir(),
       loader = nothing, gpu_bytes = nothing) -> Nothing
+serve_connect(path; interval = 1.0, device = "auto", memory_gb = 8.0,
+              max_context = nothing, models_dir = hf_cache_dir(),
+              loader = nothing, gpu_bytes = nothing) -> Nothing
 main(args; input = stdin, output = stdout, gpu_bytes = nothing,
-     loader = nothing) -> Int          # 0, 1 (failure) or 2 (command line)
+     loader = nothing, interval = 1.0) -> Int
+    # 0, 1 (failure) or 2 (command line)
 ```
+
+- State is in two structs. `_Shared` outlives a connection: the options,
+  the device, the loaded models and the counter of call ids. `_Server` is
+  one connection: its output, the queue, the requests, the sessions and
+  their caches. `serve` and `serve_connect` both build a `_Shared` and call
+  `_serve_stream!(shared, input, output)` for each stream; they differ in
+  the loop around it.
+- `serve_connect` is section 9 of the protocol: `Sockets.connect(path)`;
+  an `IOError` (no file, refused) is waited out, `interval` seconds at a
+  time, with one message on standard error per waiting spell. A
+  connection that ends without `shutdown` has, when `_serve_stream!`
+  returns, stopped and awaited every generation task, freed every
+  session's cache and kept the models; only then does the loop connect
+  again, so no task of an old connection can write to a new one (each
+  connection has its own output). `shutdown` frees the models and returns.
+  A read that fails with an `IOError` counts as the end of the input.
+- `ready` carries `"pid"` in both forms.
+- Signals are Julia's own: SIGINT and SIGTERM end the process at once
+  (exit status 130 and 143 in a shell; the stack is printed to standard
+  error), without freeing anything; the client sees the end of the
+  connection.
 
 - `serve` writes `ready`, reads one JSON object per line until `shutdown`
   or the end of the input, and returns. `loader(native, device)` returns
@@ -1021,8 +1046,9 @@ main(args; input = stdin, output = stdout, gpu_bytes = nothing,
   `max_context`; `null` when the configuration cannot be read.
 
 **Process.** `bin/lllm` is a shell script (follows symbolic links) that
-runs `julia --project=app -t ${LLLM_THREADS:-4},1 app/lllm.jl`: four
-default threads and one interactive. `app/lllm.jl` parses the command
+runs `julia --project=app -t ${LLLM_THREADS:-2},1 app/lllm.jl`: two
+default threads and one interactive (measurements, section 8: the GPU
+decode rate does not depend on the count). `app/lllm.jl` parses the command
 line; for `serve` it keeps a duplicate of descriptor 1 for the protocol and
 points descriptor 1 and Julia's `stdout` at standard error before it
 loads Metal.jl (`--device cpu` never loads it; `auto` goes on without it
@@ -1030,6 +1056,7 @@ after a warning; `metal` exits 1). `models` and `--version` never load
 Metal.jl. `gpu_bytes` is `Metal.device().currentAllocatedSize`.
 
 Tests: `test/test_serve.jl` (stand-in models over in-process pipes,
-`test/serve_helpers.jl`), `test/live_serve.jl` (a `bin/lllm serve` child
-with Qwen3-0.6B; `LLLM_LIVE=1`; needs `app/` instantiated).
+`test/serve_helpers.jl`), `test/live_serve.jl` and
+`test/live_serve_connect.jl` (`bin/lllm serve` children with Qwen3-0.6B,
+the second over a socket; `LLLM_LIVE=1`; need `app/` instantiated).
 Benchmark: `bench/serve.jl`.
