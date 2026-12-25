@@ -260,8 +260,27 @@ flush!(d::Detokenizer) -> String
   warm-up (an agent's first request is 10,000 to 20,000 tokens), and
   loading the Qwen3 tokenizer less than 2 s.
 - Unsupported components in `tokenizer.json` (another model type,
-  normaliser or pre-tokeniser) raise `FormatError` naming them, rather
-  than tokenizing wrongly.
+  normaliser, pre-tokeniser, decoder or post-processor, or BPE options
+  such as `byte_fallback`, `dropout`, a subword prefix or suffix)
+  raise `FormatError` naming them, rather than tokenizing wrongly.
+  Supported: normaliser none or NFC; pre-tokeniser `Split` (a `Regex`,
+  `Isolated`, not inverted) then `ByteLevel` without prefix space or
+  regex; decoder `ByteLevel`; post-processor none or `ByteLevel`.
+- `token_id(tok, piece)` takes `piece` as text, not in the stand-in
+  alphabet: `" the"`, not `"Ġthe"`; an added token is found by its
+  content first. `token_bytes` raises `ArgumentError` for an id that
+  does not exist; `decode` and the `Detokenizer` leave such ids out, as
+  Python does (a model's vocabulary is larger than the tokenizer's).
+- Added tokens follow the `tokenizers` library: those with
+  `normalized = false` are cut out of the raw text, the others out of the
+  text after normalisation; leftmost match, longest among those at one
+  place; `lstrip`, `rstrip` and `single_word` are honoured.
+- The split regex is compiled by Julia's `Regex` (PCRE2). It agrees with
+  the Python library (Oniguruma) on every code point except those
+  classified differently by the two Unicode versions: U+180E and some
+  letters added in Unicode 16 (for example U+113C2, U+1609E), which
+  Python does not treat as letters. The fixtures keep such cases as
+  broken tests.
 
 ## 8. `chat.jl`
 
