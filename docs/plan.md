@@ -298,6 +298,22 @@ after 6000 tokens is still slower than after 180: 27 against 36 tok/s),
 and a prefix shared between conversations (a new conversation prefills
 the same system prompt and tools again).
 
+**3b. lLLM as a process (in work).** Decided with the user after
+milestone 3a: sLLM must not carry the weight of hosting models. The
+in-process extension of milestone 3 needs lLLM and Metal.jl inside the
+compiled `sllm`, which has never been built, and puts GPU faults into the
+server that the other backends go through. Instead lLLM runs as one
+process for all sessions, `lllm serve`, and sLLM's `local` backend
+starts it and talks to it over standard input and output, as it does
+with `claude` and `codex` (`docs/protocol.md`). The conversations stay
+in sLLM; the weights, the GPU and the KV caches are lLLM's, so a child
+that was stopped or has died is started again without loss. *Done when*
+opencode runs on Qwen3-4B through the compiled `sllm` and a child it
+started, at the speed of section 7 of the measurements. Then the
+extension `ext/lLLMsLLMExt/`, its tests and `test/env_sllm` are removed.
+This settles decision 4 of section 7 (not in the executable) and takes
+the packaging part of milestone 7.
+
 **4. Quantized weights.** 8-bit and 4-bit, quantized by lLLM from
 safetensors and stored, or read from GGUF or MLX files (decision 3).
 *Done when* an 8B model at 4 bits decodes at 40 tok/s or better and a

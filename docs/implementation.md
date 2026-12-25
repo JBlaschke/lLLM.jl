@@ -381,3 +381,101 @@ Acceptance:
   section 5 (135 tok/s, 1800 tok/s); 4B prefill of 6000 tokens at 400
   tok/s or better; 4B decode after 6000 tokens at 26 tok/s or better.
   If a target is not reached, say what limits it, with numbers.
+
+## Wave 5 (milestone 3b: lLLM as a process)
+
+Two units work at the same time, one in lLLM and one in sLLM, on the two
+sides of `docs/protocol.md`. That document is the contract between them:
+neither unit changes it. Where it is unclear, take the reading closest
+to its text and say so in the report.
+
+### Unit `serve`: the `lllm` command and its server
+
+Read `docs/protocol.md` first, then `ext/lLLMsLLMExt/` (`backend.jl`,
+`session.jl`): the extension is the in-process backend this unit
+replaces, and its logic for loading models, the memory budget, cache
+reuse, stopping and mapping the parser's events is to be carried over,
+without the sLLM types.
+
+Owns: `src/serve.jl` (already included by `src/lLLM.jl`; split it into
+`src/serve/*.jl` included from it if it grows), `app/lllm.jl`,
+`bin/lllm`, `test/test_serve*.jl`, `test/live_serve*.jl`, helpers under
+`test/` for them, a new `bench/serve.jl`, a new section 17 of
+`docs/architecture.md`, a new section 8 of `docs/measurements.md`. May
+change other files of `src/` as little as the work needs (for example a
+cache directory argument for `list_models`, which the extension works
+around with the private `_usable`), with their architecture sections.
+Not `ext/`, not `test/test_sllm_*`, not `test/env_sllm/`, not
+`app/Project.toml`, not `docs/protocol.md`.
+
+What to build:
+
+- `lLLM.serve(input::IO, output::IO; device, memory_gb, max_context,
+  models_dir, loader)`: the protocol on two streams, so that the offline
+  tests drive it in the test process through pipes, with stand-in models
+  (`loader`, as in the extension; `test/env_sllm/helpers.jl` has the
+  stand-ins `Scripted` and `Folded`, to be copied without their sLLM
+  parts). It returns when the input ends or after `shutdown`.
+- `lLLM.main(args) -> Int`: the command line of section 7 of the
+  protocol, returning the exit code.
+- `app/lllm.jl` and `bin/lllm`: the executable. `bin/lllm` is a shell
+  script that finds the repository from its own path (it may be reached
+  through a symbolic link) and runs Julia with the environment `app/`,
+  which has lLLM and Metal.jl. `serve` loads Metal.jl unless
+  `--device cpu`; `models` and `--version` must not load it. The number
+  of threads comes from `LLLM_THREADS` when set; choose the default by
+  measuring, and say what you measured.
+- Standard output belongs to the protocol. Julia, Metal.jl and the
+  compiler print warnings; none of it may reach the protocol stream.
+  Keep the original descriptor for the protocol and point `stdout` at
+  standard error before anything else is loaded.
+- Threads: one task reads requests and answers `models`, `status`,
+  `cancel` and `release` without waiting for a generation; each
+  `generate` runs in its own task; one generation at a time has the GPU,
+  the others wait in the order they arrived and can be cancelled while
+  they wait. Writes to the output are whole lines under one lock.
+  Rendering, tokenizing and parsing of a waiting request may run beside
+  the generation that holds the GPU if that is simple to do safely.
+  Several generations at once on the GPU (batching) and one worker
+  process for each model are later work: do not build them, and do not
+  build anything that would have to be undone for them.
+
+Safety as in unit `longctx`: develop on Qwen3-0.6B, one GPU process at a
+time, print the allocated GPU memory beside measurements, stop above 16
+GB. `pgrep -fl julia` before you finish: no child of yours is left.
+
+Acceptance:
+
+- offline (`test/test_serve*.jl`, no GPU, a few seconds): every request
+  of the protocol with its answers, on stand-in models; the stream of a
+  text turn, a reasoning turn and a tool-call turn; `cached_tokens` on
+  the second turn of a session and 0 after `release`; the memory budget
+  takes the least recently used cache; a second `generate` for a busy
+  session, an unknown model, a prompt longer than the context, each
+  option out of range, an unknown `op`, a line that is not JSON: each is
+  the `error` the protocol names, and the server goes on; two requests
+  wait in order; `cancel` of a running and of a waiting request;
+  `models` and `status` answered during a generation; `shutdown` and the
+  end of the input both end `serve`, with running streams ended as
+  `interrupted`; every line written parses as one JSON object;
+- live (`test/live_serve*.jl`, `LLLM_LIVE=1`, starts `bin/lllm serve` as
+  a child; skipped with a message when `app/` is not instantiated):
+  `ready` arrives; greedy generation on Qwen3-0.6B gives the same text
+  as `generate` in the test process does on the CPU for the same
+  prompt, or, if GPU and CPU differ there, the recorded tokens of
+  `live_metal_generate.jl`; a tool-call turn and its continuation with
+  `cached_tokens > 0`; `cancel` ends a long generation within a second;
+  after `release` of every session `gpu_bytes` is within 50 MB of its
+  value after the model was loaded; nothing but protocol lines on
+  standard output; after the end of the input the child exits 0 within
+  5 s;
+- `lllm --version` and `lllm models --json` work without loading
+  Metal.jl; their times are in the report;
+- speed (`bench/serve.jl`, through the child, `uptime` beside every
+  number): decode on the 0.6B and the 4B within 5 % of `bench/decode.jl`
+  run in the same minute; the time from starting the child to `ready`,
+  and from a first `generate` to its first piece on the 4B (the model
+  load is in it), measured and written down, with what they consist of;
+- the offline suite passes (12780 pass and 3 broken before this unit,
+  plus the new tests), in well under a minute; the metal tests still
+  pass.
