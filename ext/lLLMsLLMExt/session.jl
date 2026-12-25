@@ -492,11 +492,20 @@ function Base.close(s::LocalSession)
     lock(s.lock) do
         s.status = :closed
         empty!(s.pending)
-        s.ctx = nothing
+        _local_drop_cache!(s)
     end
     lock(b.lock) do
         filter!(x -> x !== s, b.sessions)
     end
+    return nothing
+end
+
+# Call with `s.lock` held and no turn running. The memory is given back at
+# once: on the GPU the garbage collector would keep it for a long time.
+function _local_drop_cache!(s::LocalSession)
+    ctx   = s.ctx
+    s.ctx = nothing
+    ctx === nothing || release!(ctx)
     return nothing
 end
 
@@ -520,7 +529,7 @@ function _local_enforce_budget!(b::LocalBackend)
         lock(s.lock) do
             if s.status != :running && s.ctx !== nothing
                 total -= _local_cache_bytes(s.ctx)
-                s.ctx  = nothing
+                _local_drop_cache!(s)
             end
         end
     end

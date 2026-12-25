@@ -492,9 +492,11 @@ end
 
     turn(sessions[2], "two")
     @test all(s -> s.ctx !== nothing, sessions[1:2])
+    oldest = sessions[1].ctx
     turn(sessions[3], "three")
     # the least recently used one lost its cache, the others kept theirs
     @test sessions[1].ctx === nothing
+    @test isempty(oldest.cache.k)                   # released, not only dropped
     @test sessions[2].ctx !== nothing && sessions[3].ctx !== nothing
     @test S.status(sessions[1]) == :idle
 
@@ -524,6 +526,15 @@ end
     # a running session keeps its cache, even over the budget
     @test b.memory_bytes == 1
     @test text_of(turn(sessions[3], "still works")) == "still works"
+
+    # closing a session releases its cache
+    b.memory_bytes = 2one + 1
+    turn(sessions[3], "once more")
+    kept = sessions[3].ctx
+    @test !isempty(kept.cache.k)
+    close(sessions[3])
+    @test sessions[3].ctx === nothing
+    @test isempty(kept.cache.k)
 end
 
 @testset "errors" begin

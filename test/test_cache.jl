@@ -52,3 +52,12 @@ end
     @test capacity(c) == 20
     @test c.k[1][:, :, 1:3] == fill(1f0, 3, 2, 3)
 end
+
+@testset "release!" begin
+    c = make_cache(4, 16)
+    c.len = 3
+    @test release!(c) === nothing
+    @test length(c) == 0
+    @test isempty(c.k) && isempty(c.v)
+    @test release!(c) === nothing            # twice is harmless
+end

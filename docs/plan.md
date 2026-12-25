@@ -270,10 +270,20 @@ in kernels written in Julia; nothing is fused yet. The 0.6B is limited
 by the number of kernel launches (about 560 a step), the 4B by memory
 traffic (290 of about 370 GB/s).
 
-**3. An sLLM provider.** The extension, the chat template, the stream
+**3. An sLLM provider (done).** The extension, the chat template, the stream
 parser for tool calls and reasoning, stop conditions, usage, the three
 sLLM changes. *Done when* `sllm ask local/...` answers and one opencode
-run with a tool call completes on a 4B model.
+run with a tool call completes on a 4B model. *Result*
+(`docs/measurements.md`, section 6): with `using Metal, lLLM, sLLMApp`
+in a development environment, `sllm models`, `doctor` and `ask` work on
+the GPU, and `opencode run` against `sllm serve` read a file with its
+`read` tool and answered from it on Qwen3-4B, twice. The sLLM changes
+are on the branch `lllm-local-backend` of `gbi-agent-harness`, not
+merged. Not done here: lLLM in the compiled `sllm` (milestone 7). Found
+on the way: opencode's first request is about 6200 tokens and takes 50 s
+on the 4B, because prefill and decode both slow down with the length of
+the context; and a forward pass leaves its temporary GPU arrays to the
+garbage collector, several GB for each 512 tokens on the 4B.
 
 **4. Quantized weights.** 8-bit and 4-bit, quantized by lLLM from
 safetensors and stored, or read from GGUF or MLX files (decision 3).

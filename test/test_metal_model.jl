@@ -198,6 +198,46 @@ end
     @test maxdiff(rest, want) < 1e-3
 end
 
+# The collector does not see the size of GPU arrays: a dropped cache has
+# to give its memory back itself.
+@testset "release! and reserve! free GPU memory" begin
+    allocated() = Int(Metal.device().currentAllocatedSize)
+    ids   = tokens(cases[end])
+    cache = KVCache(gpu; capacity = 256)
+    forward!(gpu, cache, ids[1:20])
+    Metal.synchronize()
+    GC.gc()
+    before = allocated()
+    bytes(c) = sum(sizeof, c.k) + sum(sizeof, c.v)
+
+    GC.enable(false)
+    try
+        small = bytes(cache)
+        reserve!(cache, 512)
+        Metal.synchronize()
+        big = bytes(cache)
+        @test big == 2small
+        # the old arrays are gone: the total grew by their difference only
+        @test allocated() - before < big - small ÷ 2
+        rest = forward!(gpu, cache, ids[21:40])
+        want = forward!(cpu, KVCache(cpu), ids[1:40])
+        @test maxdiff(rest, want) < 1e-3
+
+        Metal.synchronize()
+        held = allocated()
+        release!(cache)
+        @test held - allocated() > big ÷ 2
+        @test isempty(cache.k) && isempty(cache.v)
+    finally
+        GC.enable(true)
+    end
+
+    ctx = Context(gpu; capacity = 64)
+    prefill!(ctx, ids[1:10])
+    @test release!(ctx) === nothing
+    @test isempty(ctx.tokens) && isempty(ctx.cache.k)
+end
+
 @testset "limits and arguments" begin
     cache = KVCache(gpu; capacity = 8)
     forward!(gpu, cache, Int32[1, 2, 3])

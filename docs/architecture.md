@@ -536,6 +536,7 @@ Base.length(c), capacity(c)
 reserve!(c, n)                # room for n positions; keeps the contents
 truncate!(c, n)               # keep the first n positions
 Base.empty!(c)
+release!(c)                   # give the memory back now; c is unusable after
 ```
 
 `KVCache(model; capacity)` is defined in `model.jl` (it needs `Model`);
@@ -546,6 +547,15 @@ a method), also when the weights are 16-bit. `reserve!` grows geometrically (at 
 `max_positions`, and raises `ArgumentError` beyond it, leaving the cache
 as it was. `truncate!(c, n)` needs `0 <= n <= length(c)`, else
 `ArgumentError`.
+
+The garbage collector does not see the size of an array on the GPU, so
+a dropped cache there can keep gigabytes until Metal.jl forces a
+collection (at half of the GPU's working set or more). `release!(c)`
+frees the arrays at once through the hook `_free!(A)` (nothing for an
+`Array`; the Metal extension adds a method), and `reserve!` frees the
+arrays it replaces the same way. A view or reshape of a GPU array holds
+the memory too, and must be freed as well. `release!(ctx::Context)`
+(`generate.jl`) releases the cache and empties `tokens`.
 
 ## 13. `model.jl`
 
@@ -887,7 +897,11 @@ turn. `shutdown!` closes all sessions, drops the models, and later
 `memory_gb`, the least recently used sessions that are not running lose
 their `Context` (idle and waiting alike); the next turn prefills the
 conversation again (`cache_read_tokens == 0`). A running session keeps
-its cache, so one session may exceed the budget.
+its cache, so one session may exceed the budget. A dropped `Context`,
+and that of a closed session, is given back with `release!`, not left
+to the garbage collector. The budget counts the caches only: the
+temporary arrays of a forward pass are not in it (see
+`docs/measurements.md`, section 6).
 
 **Errors.** `SLLMError`s pass through; any other failure of loading or
 generating is `:backend_error` with the text in `detail`, status

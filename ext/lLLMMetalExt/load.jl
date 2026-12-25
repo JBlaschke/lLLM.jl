@@ -94,3 +94,10 @@ end
 
 lLLM._host(x::MtlArray) = Array(x)
 lLLM._cache_array(::MtlArray, dims...) = alloc(dims...)
+
+# A kernel that still runs may read or write the array.
+function lLLM._free!(A::MtlArray)
+    Metal.synchronize()
+    Metal.unsafe_free!(A)
+    return nothing
+end

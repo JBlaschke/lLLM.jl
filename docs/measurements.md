@@ -604,3 +604,104 @@ bfloat16 tensor operations.
   Where the top five of a position differ from the recorded order, the
   values are within the tolerance (the test checks it). Greedy 48 tokens equal for both
   prompts (`test/live_metal_generate.jl`), also with `chunk = 7`.
+
+
+## 6. Through sLLM, long prompts, and GPU memory
+
+Date: 25 December 2026, `main` after the merge of `unit/backend`, sLLM
+from the branch `lllm-local-backend`. Same machine and versions as
+section 5. Load averages were 2 to 4 for the sLLM runs; the long-prompt
+table was taken 12 minutes after a restart of the machine, with load
+averages of 20 to 30, so its numbers are low rather than high.
+
+### The `local` backend on the GPU (measured)
+
+A session of `LocalBackend()` (`device = "auto"`, Metal loaded), effort
+`minimal`, greedy, one tool. Three turns: a question that needs the
+tool, the tool result, a request for four sentences.
+
+| | Qwen3-0.6B | Qwen3-4B |
+|---|---|---|
+| first turn (loads the model, compiles the kernels): 162 tokens in, 19 out | 6.2 s | 9.6 s |
+| tool call | `get_weather {"city": "Paris"}` | the same |
+| second turn: 44 new tokens, 158 from the cache, 14 out | 0.29 s | 0.62 s |
+| third turn: 37 new, 198 from the cache | 45 out in 0.40 s (112 tok/s) | 86 out in 2.51 s (34 tok/s) |
+
+The rates of the third turn include the prefill of the new tokens.
+
+### `sllm` and opencode (measured)
+
+An environment with lLLM, sLLM, the app (`sLLM.jl/app`) and Metal
+developed side by side, HTTP pinned to 2.17.1, and a script that does
+`using Metal; using lLLM; using sLLMApp; sLLMApp.command_main()`. The
+configuration has `[backends.local]` with `device = "auto"` and the CLI
+backends disabled.
+
+- `models` lists `local/Qwen/Qwen3-0.6B` and `local/Qwen/Qwen3-4B` with
+  a context of 40960; `doctor` reports `local ok lLLM 0.1.0 ... device
+  metal; 2 model(s)`; both exit 0.
+- `ask qwen4 "Say hello in four words." --effort minimal --json` answers
+  "Hello there!" (18 tokens in, 3 out), exit 0. The exit code 1 that the
+  backend unit saw did not happen again.
+- `serve`, then opencode 2.6.7 with the provider block of `sllm
+  opencode-config --format v2`: `opencode run --standalone --auto -m
+  lllm/local/Qwen/Qwen3-4B "Read the file notes.txt in this directory and
+  tell me the password in it."` called its `read` tool and answered with
+  the password, in two runs of two.
+
+| request of the second run | tokens in | from the cache | tokens out | time |
+|---|---|---|---|---|
+| first (system prompt, tools, question) | 6173 | 0 | 482 | 51.7 s |
+| second (the tool result) | 38 | 6656 | 103 | 6.6 s |
+
+Thinking was on (opencode sent no effort), so most of the 482 tokens are
+reasoning; `reasoning_tokens` is reported as 0 all the same.
+
+### Long prompts on Qwen3-4B (measured)
+
+A fresh context, `prefill!` of `n` tokens, then 64 greedy tokens. Two
+runs each.
+
+| n | prefill | decode after it |
+|---|---|---|
+| 500 | 408 and 956 tok/s (the first run compiles) | 31.6 and 33.0 tok/s |
+| 2000 | 558 and 557 tok/s | 28.6 and 28.8 tok/s |
+| 4000 | 333 and 328 tok/s | 21.8 and 22.6 tok/s |
+| 6000 | 240 and 243 tok/s | 19.5 and 19.6 tok/s |
+
+Both rates fall with the length of the context: the attention of the
+prefill is quadratic and does not share keys between queries, and a
+decode step reads the whole cache in every layer. This explains the 51 s
+above: about 25 s of prefill and 25 s for 482 tokens at 19 tok/s. An
+agent's first request is the common case, so this is what a user of
+opencode waits for.
+
+### GPU memory (measured on Qwen3-0.6B)
+
+`Metal.device().currentAllocatedSize`, which counts the mapped weights
+(1.24 GB after loading).
+
+- Twelve `Context(model; capacity = 8192)` made and dropped one after
+  the other (1.9 GB each): the total rose to 14.45 GB before a
+  collection brought it back; `GC.gc()` at the end left 1.22 GB. Julia's
+  collector does not see GPU memory. Metal.jl 1.13 forces a collection
+  (`maybe_collect`) only at 50 or 75 per cent of the GPU's working set,
+  and then a young one.
+- With `release!` (added after this measurement), a dropped cache is
+  freed at once: 0.47 GB less after each of six generations.
+- Still open: each of those generations (a 1501-token prompt, 8 tokens
+  out) left about 3.7 GB behind, the temporary arrays of the forward
+  pass, until the total reached 13 GB and a collection ran. By the sizes
+  of the arrays the 4B makes about 4.6 GB of them for each 512-token
+  chunk (estimated, not measured), so a long prefill holds the process
+  at Metal.jl's threshold, 13 to 20 GB on this machine, beside the 8 GB
+  of weights.
+
+Two things happened during the long-prompt runs on the 4B that are not
+explained. The machine restarted while the first one was going (n = 500,
+2000 and 6000, each context of 8192 positions and 2.4 GB left to the
+collector), with other agents' jobs running. After the restart the same
+script printed the lines for 500 and 2000 and then ended without the
+lines for 6000 and without an error message (its exit code was not
+kept); a run with 4000 and 6000 only then finished and gave the table.
+Whether GPU memory was the cause of either is not known.

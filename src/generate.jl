@@ -21,6 +21,18 @@ function Context(model; capacity::Integer = 4096)
     return Context(model, KVCache(model; capacity), Int32[])
 end
 
+"""
+    release!(ctx)
+
+Give the memory of the context's cache back now (see `release!` of a
+`KVCache`). The context must not be used again.
+"""
+function release!(ctx::Context)
+    release!(ctx.cache)
+    empty!(ctx.tokens)
+    return nothing
+end
+
 # Logits on the CPU, for `sample`; the Metal extension adds a method that
 # copies from the GPU.
 _host(x) = x

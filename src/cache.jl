@@ -2,7 +2,7 @@
 # The contract is docs/architecture.md, section 12. The constructor
 # `KVCache(model; capacity)` is in model.jl, which defines `Model`.
 
-export KVCache, capacity, reserve!, truncate!
+export KVCache, capacity, reserve!, truncate!, release!
 
 """
     KVCache
@@ -40,8 +40,14 @@ function reserve!(c::KVCache, n::Integer)
         for l in eachindex(cache)
             old   = cache[l]
             fresh = similar(old, size(old, 1), size(old, 2), new_cap)
-            copyto!(view(fresh, :, :, 1:c.len), view(old, :, :, 1:c.len))
+            from  = view(old, :, :, 1:c.len)
+            to    = view(fresh, :, :, 1:c.len)
+            copyto!(to, from)
             cache[l] = fresh
+            # a view of a GPU array keeps the array's memory, so these go too
+            _free!(from)
+            _free!(to)
+            _free!(old)
         end
     end
     return c
@@ -61,3 +67,25 @@ function truncate!(c::KVCache, n::Integer)
 end
 
 Base.empty!(c::KVCache) = truncate!(c, 0)
+
+# Give the memory of `A` back now. The garbage collector does not see the
+# size of an array on the GPU, so gigabytes of dropped caches can wait for
+# it; the Metal extension adds a method that frees them. Arrays on the CPU
+# are left to the collector.
+_free!(A) = nothing
+
+"""
+    release!(c)
+
+Give the memory of the cache back now, without waiting for the garbage
+collector. The cache holds no arrays afterwards and must not be used
+again.
+"""
+function release!(c::KVCache)
+    foreach(_free!, c.k)
+    foreach(_free!, c.v)
+    empty!(c.k)
+    empty!(c.v)
+    c.len = 0
+    return nothing
+end
