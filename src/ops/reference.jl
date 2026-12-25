@@ -31,6 +31,14 @@ end
 """
 swiglu(gate, up) = @. gate / (1 + exp(-gate)) * up
 
+# `a + b` and the write of new keys or values into a cache array at 0-based
+# position `p0`; the Metal extension adds methods that launch one kernel.
+_add(a, b) = a + b
+
+function _store!(dst, src, p0)
+    return copyto!(view(dst, :, :, p0 + 1:p0 + size(src, 3)), src)
+end
+
 """
     embed(E, tokens)
 

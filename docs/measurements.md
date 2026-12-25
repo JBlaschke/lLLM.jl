@@ -450,3 +450,149 @@ GPU: it did here). Not tested, so not claimed: the Comonicon build route and
 Mac than the build machine, `incremental = true`, `filter_stdlibs = false`,
 a GitHub runner build (macOS runners have no GPU access that was checked),
 and a code-signed or notarised release.
+
+## 5. The Metal backend (`ext/lLLMMetalExt/`, `bench/decode.jl`)
+
+Date: 25 December 2026. Branch `unit/metal`. Same machine as above (M4 Max,
+Julia 1.13.4, Metal.jl 1.13.0, `julia -t 10`). Other agents were using the
+machine: `uptime` shows load averages of 4.5 to 7 at every measurement, and
+the numbers moved by about 5 per cent from run to run. The weights are the
+bfloat16 files of Qwen3-0.6B and Qwen3-4B, read as they are (no copy);
+everything computed is `Float32`.
+
+Commands:
+
+    julia -t 10 --project=bench bench/decode.jl [--model NAME] [--runs N]
+    julia -t 10 --project=bench bench/chat.jl --device metal --model Qwen/Qwen3-4B "..."
+    LLLM_METAL=1 julia --project=bench test/runtests.jl metal
+    LLLM_METAL=1 LLLM_LIVE=1 julia -t 10 --project=bench test/runtests.jl live_metal
+
+### Speed through `generate`
+
+`bench/decode.jl`: greedy, 256 tokens after a prompt of 180 tokens (the best
+of 8 runs), the 2000-token prefill through `prefill!` (best of 8), the load
+(`load_model` and the tokenizer), `Sys.maxrss()` at the end, `uptime`.
+
+| model | decode | prefill (2000) | load | maxrss |
+|---|---|---|---|---|
+| Qwen3-0.6B | 136.2 tok/s (target 100) | 1823 tok/s | 0.7 s | 1.0 GiB |
+| Qwen3-4B | 34.5 tok/s (target 23) | 408 tok/s | 0.7 s | 1.0 GiB |
+
+Lines as printed (the prefill rate of the 0.6B line is from the later run,
+after the prefill kernel, 15:21; the others at 15:17 and 15:19):
+
+    Qwen/Qwen3-0.6B: decode 136.2 tok/s (256 tokens after 180), prefill 1269.0 tok/s (2000), load 0.7 s, memory 1.01 GiB; 15:17  up 15 days, 14:09, 71 users, load averages: 6.57 5.77 7.43
+    Qwen/Qwen3-4B: decode 34.5 tok/s (256 tokens after 180), prefill 408.0 tok/s (2000), load 0.7 s, memory 1.0 GiB; 15:19  up 15 days, 14:11, 71 users, load averages: 6.51 5.82 7.21
+    Qwen/Qwen3-0.6B: decode 135.7 tok/s (256 tokens after 180), prefill 1823.0 tok/s (2000), load 0.7 s, memory 1.01 GiB; 15:21  up 15 days, 14:14, 71 users, load averages: 5.54 5.79 7.02
+
+Memory: the maxrss is small because the weights are the mapped file, which
+the process does not count (they sit in the file cache, 1.2 GB and 8 GB).
+`footprint` of the process after a short 4B run showed 2.4 GB (the
+`Context` has a 4096-position cache of `Float32`: 4.8 GB for the 4B, in
+private GPU memory, which is not in that number either). Neither is the
+memory the model needs; that is about the file size plus the cache.
+The load time is the opening and wrapping of the file: nothing is read until
+the first step touches the weights (the first token after a load is slow).
+
+The 4B run through `bench/chat.jl --device metal --model Qwen/Qwen3-4B
+--no-think "What is the capital of France? Answer in one sentence."`
+answered "The capital of France is Paris." (24 tokens prompt, first call
+5.4 s because the kernels compile and the file is read).
+
+### Where a decode step goes
+
+Isolated time of each operation (a loop of 300 launches of the same one,
+one synchronisation at the end; so launch cost included), the count per
+step, and the product. n = 300 positions in the cache. The parts add up to
+more than the step because in a real step the GPU runs while the CPU
+issues the next launches.
+
+| Qwen3-0.6B | per step | each | total |
+|---|---|---|---|
+| products q, k, v, o, gate, up, down | 196 | 14.4 µs | 2.82 ms |
+| rmsnorm (hidden, q heads, k heads) | 113 | 13.9 µs | 1.57 ms |
+| rope | 56 | 12.9 µs | 0.72 ms |
+| cache store | 56 | 7.1 µs | 0.40 ms |
+| attention (n = 300) | 28 | 62.9 µs | 1.76 ms |
+| swiglu, 2 sums | 84 | 5.2 µs | 0.43 ms |
+| embed | 1 | 9.5 µs | 0.01 ms |
+| vocab product (151936 x 1024) | 1 | 850 µs | 0.85 ms |
+| sum of the parts | | | 8.57 ms |
+| `forward!`, one token, no copy | | | 6.25 ms |
+| `forward!` + copy of the logits (synchronised) | | | 7.39 ms |
+| copy of finished logits (600 kB) | | | 0.29 ms |
+| `sample`, greedy, on the CPU | | | 0.16 ms |
+
+| Qwen3-4B | per step | each | total |
+|---|---|---|---|
+| products | 252 | 78.7 µs | 19.82 ms |
+| rmsnorm | 145 | 9.2 µs | 1.34 ms |
+| rope | 72 | 3.2 µs | 0.23 ms |
+| cache store | 72 | 2.3 µs | 0.16 ms |
+| attention (n = 300) | 36 | 34.8 µs | 1.25 ms |
+| swiglu, 2 sums | 108 | 6.1 µs | 0.66 ms |
+| vocab product (151936 x 2560) | 1 | 2167 µs | 2.17 ms |
+| sum of the parts | | | 25.65 ms |
+| `forward!`, one token, no copy | | | 27.61 ms |
+| `forward!` + copy of the logits (synchronised) | | | 31.33 ms |
+| copy of finished logits | | | 0.24 ms |
+| `sample`, greedy | | | 0.16 ms |
+
+The 0.6B step is launch-bound: about 560 launches at 6 to 7 µs each
+(Metal.jl's own cost of encoding a dispatch, measured above as 7 µs for a
+kernel that does nothing) is 4 ms of the 6.25 ms, and the weights (1.2 GB
+at 370 GB/s) are 3.3 ms of GPU time. The 4B step is bandwidth-bound: 8 GB in
+27.6 ms is 290 GB/s, with the products taking 19.8 of the 25.6 ms. The copy
+of the logits and `sample` are 0.45 ms of a 7.3 ms step (0.6B), 0.4 ms of
+32 ms (4B); the logits are copied after the step has finished, so most of
+the difference between "no copy" and "+ copy" is waiting for the GPU, which
+a step has to do anyway before it can sample. No GPU argmax was added.
+
+Prefill, Qwen3-0.6B: 512 tokens in 145.6 ms (3516 tok/s) from an empty
+cache. For one chunk of 512 queries at n = 2000, `attention` takes 13.4 ms
+a layer (2.2 ms at n = 512), a product of 1024 x 3072 with 512 columns
+0.46 ms, `rmsnorm` of 1024 x 512 0.13 ms.
+
+### What was tried
+
+Steps of the 0.6B decode, each measured through `bench/decode.jl`:
+
+| change | decode |
+|---|---|
+| first version: `@metal` on every call, `x + y` broadcast, `copyto!` of views into the cache | 31.7 tok/s (28 ms a step, CPU-bound) |
+| compiled kernel objects kept (`@metal launch = false`, a dictionary), own kernels for the sum and the cache write (the broadcast took 190 to 270 µs, the view copy 145 µs, the `@metal` lookup about 40 µs more than a held call), own `swiglu` | 100.5 tok/s |
+| attention with 16 simdgroups per query instead of 4 (the keys are walked serially, and the first version left the GPU idle: 89 to 33 µs at n = 440, 198 to 65 µs at n = 1000) | 136.9 tok/s |
+
+The decode rate falls with the length of the context (125 tok/s at 48
+generated tokens, 100 at 256 before the third change), so a measurement
+with 16 tokens says nothing.
+
+Prefill, 2000 tokens, 0.6B: 1107 to 1270 tok/s (two sessions) with the
+first attention kernel (a simdgroup per key), 1823 with
+`attention_block_kernel!` (32 keys at a time).
+
+Not tried: fusing the norms with the products or with `rope!`, one kernel
+for the `q`, `k`, `v` products, a GPU argmax, a tiled attention that shares
+the keys between queries (the `simdgroup_matrix` operations), a library
+product for the single column. The first was not needed to reach the target
+and each needs a change of `forward!` or a bigger kernel; the launch count
+(560 a step) is what limits the 0.6B now.
+
+Library products for `T > 1`: `mul!(y, Wt', x)` with `Wt` a `BFloat16`
+matrix and `x` `Float32` works and is exact to 1.5e-6 relative in the
+probe, at 4.8 TFLOP/s (`matmul_alg` `:auto`; 5.8 for `:tensor`, 2.7 for
+`:native`) for 1024 x 3072 with 512 columns. It needs macOS 26 for the
+bfloat16 tensor operations.
+
+### Accuracy
+
+- Tiny model, GPU against the CPU with the same Float16-rounded weights:
+  largest difference 2.7e-5 for all positions (40 tokens), 7.6e-6 for the
+  last (a smoke test; the tests use 1e-3).
+- Qwen3-0.6B against the logits `transformers` recorded in float32
+  (`test/live_metal_model.jl`, tolerance 2e-2): largest difference at the
+  recorded indices 6.1e-5 (p0), 1.8e-4 (p1), 2.3e-4 (p2), worst 2.3e-4
+  (1.9e-4 before the prefill attention kernel was replaced).
+  Where the top five of a position differ from the recorded order, the
+  values are within the tolerance (the test checks it). Greedy 48 tokens equal for both
+  prompts (`test/live_metal_generate.jl`), also with `chunk = 7`.

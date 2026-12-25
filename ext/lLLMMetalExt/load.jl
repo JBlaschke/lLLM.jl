@@ -1,0 +1,85 @@
+# load_model(dir; device = :metal): the weights as 16-bit MtlArrays.
+#
+# A bfloat16 file is not copied: its mapped bytes become a Metal buffer
+# (`unsafe_wrap`) and are viewed as `Core.BFloat16`. A Float16 file works the
+# same way. A Float32 or Float64 file (the test models) is rounded to
+# Float16. Norm weights are small and become Float32 arrays.
+
+function _matrix(w, name, dims...)
+    haskey(w, name) || throw(FormatError("tensor $name is missing"))
+    info = w[name]
+    Tuple(reverse(info.shape)) == dims || throw(FormatError(
+        "tensor $name has size $(Tuple(reverse(info.shape))), " *
+        "expected $dims"
+    ))
+    if info.dtype == :BF16
+        return reinterpret(BF16, unsafe_wrap(MtlArray, raw_tensor(w, name)))
+    elseif info.dtype == :F16
+        return unsafe_wrap(MtlArray, raw_tensor(w, name))
+    end
+    x = tensor(w, name, Float32)
+    maximum(abs, x) <= floatmax(Float16) || throw(FormatError(
+        "tensor $name does not fit in Float16"
+    ))
+    return MtlArray(Float16.(x))
+end
+
+function _vector(w, name, n)
+    haskey(w, name) || throw(FormatError("tensor $name is missing"))
+    x = tensor(w, name, Float32)
+    size(x) == (n,) || throw(FormatError(
+        "tensor $name has size $(size(x)), expected ($n,)"
+    ))
+    return MtlVector{Float32, Metal.PrivateStorage}(x)
+end
+
+function lLLM._load_model(::Val{:metal}, dir)
+    cfg = load_config(dir)
+    cfg.family == :qwen3 || throw(ArgumentError("unsupported family"))
+    cfg.head_dim % 2 == 0 || throw(ArgumentError("head_dim must be even"))
+    cfg.num_heads % cfg.num_kv_heads == 0 || throw(ArgumentError(
+        "num_heads must be a multiple of num_kv_heads"
+    ))
+    w = open_weights(dir)
+
+    H  = cfg.hidden_size
+    hd = cfg.head_dim
+    nq = cfg.num_heads * hd
+    nk = cfg.num_kv_heads * hd
+    F  = cfg.intermediate_size
+    V  = cfg.vocab_size
+
+    layers = map(0:cfg.num_layers - 1) do i
+        p = "model.layers.$i."
+        LayerWeights(
+            _vector(w, p * "input_layernorm.weight", H),
+            _matrix(w, p * "self_attn.q_proj.weight", H, nq),
+            _matrix(w, p * "self_attn.k_proj.weight", H, nk),
+            _matrix(w, p * "self_attn.v_proj.weight", H, nk),
+            _matrix(w, p * "self_attn.o_proj.weight", nq, H),
+            _vector(w, p * "self_attn.q_norm.weight", hd),
+            _vector(w, p * "self_attn.k_norm.weight", hd),
+            _vector(w, p * "post_attention_layernorm.weight", H),
+            _matrix(w, p * "mlp.gate_proj.weight", H, F),
+            _matrix(w, p * "mlp.up_proj.weight", H, F),
+            _matrix(w, p * "mlp.down_proj.weight", F, H)
+        )
+    end
+    embed = _matrix(w, "model.embed_tokens.weight", H, V)
+    head  = cfg.tie_embeddings ? embed : _matrix(w, "lm_head.weight", H, V)
+    table = rope_table(hd, cfg.rope_theta, cfg.max_positions)
+    return Model(
+        cfg,
+        embed,
+        layers,
+        _vector(w, "model.norm.weight", H),
+        head,
+        RopeTable(
+            MtlMatrix{Float32, Metal.PrivateStorage}(table.cos),
+            MtlMatrix{Float32, Metal.PrivateStorage}(table.sin)
+        )
+    )
+end
+
+lLLM._host(x::MtlArray) = Array(x)
+lLLM._cache_array(::MtlArray, dims...) = alloc(dims...)

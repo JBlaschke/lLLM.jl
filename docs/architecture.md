@@ -496,6 +496,9 @@ rope_table(head_dim, theta, positions) -> RopeTable
 rope!(x, table, p0)           # x is (head_dim, heads, T), in place
 
 attention(q, k, v, n) -> (head_dim, heads, T)
+
+_add(a, b)                    # a + b
+_store!(dst, src, p0)         # dst[:, :, p0 + 1:p0 + T] = src
 ```
 
 - `rmsnorm`: `x .* w ./ sqrt(mean(x .^ 2) + eps)` over the first
@@ -512,6 +515,11 @@ attention(q, k, v, n) -> (head_dim, heads, T)
   and the first `n` filled. Query `t` (1-based) sees keys `1 : n - T + t`.
   Scores are `q' * k / sqrt(head_dim)`, then softmax. Query head `j`
   (0-based) uses key head `j ÷ (heads ÷ kv_heads)`.
+- `_add` and `_store!` are internal. `forward!` calls them for the sums of
+  the residual stream and for writing the new keys and values into the
+  cache (`p0` is the 0-based position of the first one), so that an
+  extension can replace the broadcast and the view copy, which cost far
+  more than a kernel launch on the GPU, with one kernel each.
 
 ## 12. `cache.jl`
 
@@ -531,9 +539,10 @@ Base.empty!(c)
 ```
 
 `KVCache(model; capacity)` is defined in `model.jl` (it needs `Model`);
-`capacity` is clamped to `max_positions`, and the arrays are made with
-`similar` from the model's embedding, so they have the array type of the
-weights. `reserve!` grows geometrically (at least doubling) up to
+`capacity` is clamped to `max_positions`, and the arrays are `Float32`
+on the device of the model's embedding (`_cache_array(model.embed, dims...)`,
+which is `similar(embed, Float32, dims...)`; the Metal extension adds
+a method), also when the weights are 16-bit. `reserve!` grows geometrically (at least doubling) up to
 `max_positions`, and raises `ArgumentError` beyond it, leaving the cache
 as it was. `truncate!(c, n)` needs `0 <= n <= length(c)`, else
 `ArgumentError`.
@@ -596,6 +605,8 @@ m  = rmsnorm(x, mlp_norm)
 x += linear(down, swiglu(linear(gate, m), linear(up, m)))
 ```
 
+where `x += y` is `x = _add(x, y)` and "-> cache" is `_store!` (section 11).
+
 and at the end `logits = linear(head, rmsnorm(x, final_norm))`. There
 are no biases. Tensor names in the file:
 `model.embed_tokens.weight`, `model.layers.<i>.input_layernorm.weight`,
@@ -646,6 +657,10 @@ generate(ctx, tokenizer, prompt_tokens;
   `forward!` has returned, and `forward!` changes the cache only when it
   succeeds, so an error (or an interrupt) leaves the chunks before it in
   the context and `ctx.tokens` equal to what the cache holds.
+- `prefill!` and `generate` bring the logits to the CPU before they use
+  them (`_host(logits)`, the identity for an `Array`; the Metal
+  extension adds a method that copies from the GPU), so `prefill!`
+  returns a `Vector{Float32}` and `sample` always sees one.
 - `generate` prefills, then samples until an end token of the model
   (`ctx.model.config.eos_token_ids`, `:stop`), `max_tokens` (`:length`;
   0 is legal and returns after the prefill), a stop string
@@ -698,9 +713,10 @@ generate(ctx, tokenizer, prompt_tokens;
   needs a prompt that contains the generated tokens, for example a turn
   that follows the end token directly.
 
-## 15. `ext/lLLMMetalExt/` (milestone 2; to be written by its unit)
+## 15. `ext/lLLMMetalExt/`
 
-Loads with `using Metal, lLLM` (Metal.jl 1.13 or later). What is fixed:
+Loads with `using Metal, lLLM` (Metal.jl 1.13 or later; the extension is
+`ext/lLLMMetalExt/`, files `kernels.jl`, `ops.jl`, `load.jl`).
 
 ```julia
 load_model(dir; device = :metal) -> Model      # arrays are MtlArrays
@@ -710,21 +726,80 @@ load_model(dir; device = :metal) -> Model      # arrays are MtlArrays
   `forward!`, `KVCache(model; capacity)`, `Context`, `prefill!` and
   `generate` are the functions of sections 12 to 14, not copies: the
   extension adds methods of the operations of section 11 (and what else
-  those functions call) for its array types.
+  those functions call: `_add`, `_store!`, `_cache_array`, `_host`) for
+  its array types.
 - **Weights are 16-bit on the GPU; everything computed is `Float32`**:
   hidden states, the cache, the normalisations, the logits. `Float16`
   hidden states are not allowed, because the sum of squares in
-  `rmsnorm` overflows at 256. A product may accumulate in `Float32` from
-  16-bit weights in a kernel, or go through a library product where that
-  is safe; the unit decides and records what it measured.
-- `forward!` returns the logits as it computes them; `prefill!` and
-  `generate` bring them to the CPU for `sample`.
+  `rmsnorm` overflows at 256.
+- `forward!` returns the logits as it computes them (an
+  `MtlArray{Float32}`); `prefill!` and `generate` bring them to the CPU.
 - Results are checked against the reference: the same `forward!` on the
   CPU with the same (rounded) weights.
 
-The unit fills in the rest of this section: the array types, how
-weights get to the GPU (converted, or the mapped file as it is), which
-kernels exist and why, and the measured speeds.
+**Array types.**
+
+| what | type |
+|---|---|
+| matrices of a bfloat16 file | `MtlMatrix{Core.BFloat16, SharedStorage}` |
+| matrices of a Float16 file | `MtlMatrix{Float16, SharedStorage}` |
+| matrices of a Float32 or Float64 file | `MtlMatrix{Float16, SharedStorage}`, rounded |
+| norm weights | `MtlVector{Float32, PrivateStorage}` |
+| `Model.rope` | `RopeTable` of `MtlMatrix{Float32, PrivateStorage}` |
+| activations, logits, cache | `MtlArray{Float32, N, PrivateStorage}` |
+
+A bfloat16 or Float16 file is not copied: the bytes of the mapped file
+become a Metal buffer (`unsafe_wrap(MtlArray, ...)`, as measured in
+`docs/measurements.md`, section 2) and are viewed as `BFloat16` (a
+`reinterpret`). The offsets of the tensors in the file must be
+multiples of 4 bytes (the kernels read two weights per 32-bit word);
+real model files are. A Float32 file (the test models) is rounded to
+`Float16`, and a value that does not fit raises `FormatError`.
+Activations are private to the GPU: with `Metal.allowscalar(false)` a
+scalar index is an error and the CPU never reads memory that a running
+kernel writes. The embedding of a tied head is the same array as the
+head.
+
+**Kernels.** Each is a function in `kernels.jl`, launched from `ops.jl`
+with the compiled object kept in a dictionary (`@metal` looks it up on
+every call, which cost 40 µs in the attention kernel):
+
+- `gemv_kernel!` (`linear` of one column): a simdgroup per output, 4 per
+  threadgroup of 128, each lane 4 consecutive 32-bit words (8 weights)
+  per step, accumulated in `Float32`, summed with `simd_shuffle_xor`. For
+  `T > 1` columns `linear` uses the library product
+  (`mul!(y, Wt', x)` with `Wt` a `BFloat16` or `Float16` matrix and `x`
+  `Float32`).
+- `rmsnorm_kernel!`: a threadgroup per column (or per head and column),
+  1 simdgroup for 256 rows or fewer, else 4.
+- `rope_kernel!`, `swiglu_kernel!`, `add_kernel!`, `store_kernel!`,
+  `embed_kernel!`: one thread per element.
+- `attention_kernel!` (one query, or `head_dim` above 128): a
+  threadgroup per (query head, query position), with `S` simdgroups (16
+  for one query, 4 otherwise). Each walks its share of the keys
+  `1 : n - T + t` with an online softmax (a lane holds `head_dim / 32`
+  components of the query and the output); the `S` partial results are
+  combined in threadgroup memory.
+- `attention_block_kernel!` (several queries, `head_dim` up to 128): a
+  threadgroup of 4 simdgroups per (query head, 4 queries). A simdgroup
+  takes 32 keys at a time: lane `i` scores key `i0 + i`, the 32 weights
+  go round by shuffles, and each lane adds up the values of its own
+  components. It was 1.4 times faster than the first kernel for a
+  2000-token prefill, because the first does a 5-step reduction and two
+  `exp` per key.
+
+  **Neither has a score array**: prefill needs memory for the output only,
+  however long the chunk and the cache.
+
+No kernel synchronises with the CPU, and `forward!` allocates only the
+activations (a `similar` of a private array, about 2 µs). The only
+synchronisation of a decode step is the copy of the logits.
+
+**What is not done.** There is no GPU argmax (the copy of the logits and
+`sample` cost 0.45 ms of 7 ms, `docs/measurements.md`), no 4-bit
+weights, no fused kernels beyond the above, and the prefill attention
+reads every key once per query, from memory that the other queries of
+its threadgroup do not share (`docs/measurements.md`, section 5).
 
 ## 16. `ext/lLLMsLLMExt/` (milestone 3; to be written by its unit)
 

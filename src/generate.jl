@@ -21,6 +21,10 @@ function Context(model; capacity::Integer = 4096)
     return Context(model, KVCache(model; capacity), Int32[])
 end
 
+# Logits on the CPU, for `sample`; the Metal extension adds a method that
+# copies from the GPU.
+_host(x) = x
+
 function _common_prefix(a, b)
     n = min(length(a), length(b))
     i = 0
@@ -61,7 +65,7 @@ function prefill!(
         logits = forward!(ctx.model, ctx.cache, piece)
         append!(ctx.tokens, piece)
     end
-    return logits
+    return _host(logits)
 end
 
 """
@@ -207,7 +211,7 @@ function generate(
             finish = :stop
             break
         end
-        logits = forward!(ctx.model, ctx.cache, Int32[id])
+        logits = _host(forward!(ctx.model, ctx.cache, Int32[id]))
         push!(ctx.tokens, id)
         push!(generated, id)
         if _accept!(sink, push!(detok, id))

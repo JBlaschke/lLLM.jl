@@ -1,10 +1,12 @@
-# Ask a model a question on the CPU reference implementation.
+# Ask a model a question, on the CPU reference implementation or the GPU.
 #
 #     julia --project=. bench/chat.jl "What is the capital of France?"
 #     julia --project=. bench/chat.jl --no-think "Name three colours."
 #     julia --project=. bench/chat.jl --chat "Hello"      # more lines: stdin
+#     julia --project=bench bench/chat.jl --device metal "Hello"   # the GPU
 #
-# Options: --model NAME (default Qwen/Qwen3-0.6B), --system TEXT,
+# Options: --model NAME (default Qwen/Qwen3-0.6B), --device cpu|metal
+# (default cpu; metal loads Metal.jl and needs --project=bench), --system TEXT,
 # --no-think, --max-tokens N (default 512), --temperature X, --seed N,
 # --chat. The sampling parameters are the model's recommended ones
 # (generation_config.json) unless --temperature changes the temperature
@@ -16,6 +18,7 @@ using Random
 
 struct Options
     model::String
+    device::Symbol
     system::String
     think::Bool
     max_tokens::Int
@@ -27,7 +30,8 @@ end
 
 function parse_options(args)
     opts = Dict{Symbol, Any}(
-        :model => "Qwen/Qwen3-0.6B", :system => "", :think => true,
+        :model => "Qwen/Qwen3-0.6B", :device => :cpu, :system => "",
+        :think => true,
         :max_tokens => 512, :temperature => nothing, :seed => nothing,
         :chat => false, :question => ""
     )
@@ -37,6 +41,10 @@ function parse_options(args)
         a = args[i]
         if a == "--model"
             opts[:model] = value()
+        elseif a == "--device"
+            opts[:device] = Symbol(value())
+            opts[:device] in (:cpu, :metal) ||
+                error("--device is cpu or metal")
         elseif a == "--system"
             opts[:system] = value()
         elseif a == "--no-think"
@@ -57,7 +65,8 @@ function parse_options(args)
         i += 1
     end
     return Options(
-        opts[:model], opts[:system], opts[:think], opts[:max_tokens],
+        opts[:model], opts[:device], opts[:system], opts[:think],
+        opts[:max_tokens],
         opts[:temperature], opts[:seed], opts[:chat], opts[:question]
     )
 end
@@ -139,7 +148,7 @@ function main(args)
     dir  = model_dir(opts.model)
     dir === nothing && error("model $(opts.model) is not in the cache")
     t0    = time()
-    model = load_model(dir)
+    model = load_model(dir; device = opts.device)
     tok   = load_tokenizer(dir)
     println("loaded ", opts.model, " in ", round(time() - t0; digits = 1), " s")
 
@@ -171,4 +180,9 @@ function main(args)
     end
 end
 
-main(ARGS)
+# Metal is loaded only when asked for, so `main` must run in a newer world.
+i = findfirst(==("--device"), ARGS)
+if i !== nothing && get(ARGS, i + 1, "") == "metal"
+    Core.eval(Main, :(using Metal))
+end
+Base.invokelatest(main, ARGS)

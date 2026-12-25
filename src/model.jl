@@ -37,12 +37,15 @@ end
     KVCache(model; capacity = 4096)
 
 An empty cache for `model`, with room for `capacity` positions (at most
-`model.config.max_positions`), of the array type of the model's weights.
+`model.config.max_positions`): `Float32` arrays on the device of the
+model's weights, also when the weights are 16-bit.
 """
 function KVCache(model::Model{M}; capacity::Integer = 4096) where {M}
     cfg = model.config
     cap = min(capacity, cfg.max_positions)
-    fresh() = similar(model.embed, cfg.head_dim, cfg.num_kv_heads, cap)
+    fresh() = _cache_array(
+        model.embed, cfg.head_dim, cfg.num_kv_heads, cap
+    )
     return KVCache(
         [fresh() for _ in 1:cfg.num_layers],
         [fresh() for _ in 1:cfg.num_layers],
@@ -50,6 +53,10 @@ function KVCache(model::Model{M}; capacity::Integer = 4096) where {M}
         cfg.max_positions
     )
 end
+
+# An uninitialised Float32 array of the kind of `A`; the Metal extension
+# adds a method for its arrays.
+_cache_array(A::AbstractArray, dims...) = similar(A, Float32, dims...)
 
 function _weight(w, name, dims...)
     haskey(w, name) || throw(FormatError("tensor $name is missing"))
@@ -164,12 +171,14 @@ function forward!(
         v = reshape(linear(L.v, a), hd, :, T)
         rope!(q, model.rope, p0)
         rope!(k, model.rope, p0)
-        copyto!(view(cache.k[i], :, :, p0 + 1:n), k)
-        copyto!(view(cache.v[i], :, :, p0 + 1:n), v)
+        _store!(cache.k[i], k, p0)
+        _store!(cache.v[i], v, p0)
         att = attention(q, cache.k[i], cache.v[i], n)
-        x  += linear(L.o, reshape(att, :, T))
+        x   = _add(x, linear(L.o, reshape(att, :, T)))
         m   = rmsnorm(x, L.mlp_norm, eps)
-        x  += linear(L.down, swiglu(linear(L.gate, m), linear(L.up, m)))
+        x   = _add(
+            x, linear(L.down, swiglu(linear(L.gate, m), linear(L.up, m)))
+        )
         trace === nothing || trace("layers.$(i - 1)", x)
     end
     cache.len = n
