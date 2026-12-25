@@ -307,6 +307,28 @@ the way Python's `json.dumps(x, ensure_ascii = False)` writes it: `", "`
 and `": "` as separators, keys in their original order. An unknown
 family raises `ArgumentError`.
 
+What the template sees (the fixture script passes exactly this):
+
+- `ChatMessage.role` and `content` are the message's `role` and
+  `content`. `reasoning` is `reasoning_content` when it is not empty; an
+  empty `reasoning` is the same as no `reasoning_content` key, so the
+  template's fallback applies (it splits `</think>` out of the content).
+  A message with an explicit empty `reasoning_content` cannot be
+  expressed.
+- `tool_calls` become `{"type": "function", "function": {"name",
+  "arguments"}}` with `arguments` the JSON *string*, which the template
+  inserts as it is. `ToolCall.id` and `tool_call_id` are not used.
+- A `Tool` becomes `{"type": "function", "function": {"name",
+  "description", "parameters"}}`; all three keys are always written,
+  also when the description is "" or the schema is `{}`. No tools (an
+  empty vector) means the template's `tools` is falsy.
+- `parameters` is written with its keys in iteration order. `JSON.parse`
+  gives a `JSON.Object`, which keeps the order of the text; a plain
+  `Dict` has an arbitrary order, so byte equality with Python needs an
+  order-keeping value. Numbers are written as Python writes them
+  (`1.0`, `1e-05`, `1e+16`, large integers in full), strings with
+  Python's escapes and non-ASCII kept (DEL and U+2028 are not escaped).
+
 A consequence that `generate.jl` relies on: rendering a conversation
 again after a turn does not always extend the previous prompt (Qwen3
 drops the reasoning of turns before the last user message). The context
@@ -328,25 +350,65 @@ feed!(p::StreamParser, text) -> Vector{ParseEvent}
 finish!(p::StreamParser) -> Vector{ParseEvent}
 ```
 
+```julia
+StreamParser(family::Symbol; reasoning = false)
+```
+
+`reasoning = true` starts the stream inside a thinking block, for a
+prompt that already ends with `<think>\n`.
+
 For `:qwen3`: `<think>` to `</think>` is reasoning, `<tool_call>` to
 `</tool_call>` holds one JSON object `{"name": ..., "arguments": {...}}`,
-everything else is text.
+everything else is text. The parser is a state machine with three modes
+(text, reasoning, tool call), as follows.
 
-- The result does not depend on how the text is cut into pieces: feeding
-  it character by character gives the same concatenated text, reasoning
-  and calls as feeding it whole. The parser holds back only what could
-  still become a tag.
-- Text and reasoning are emitted as early as that rule allows.
-- Whitespace follows the template, so that a parsed turn renders back to
-  the tokens that were generated: reasoning has the newlines next to
-  the tags removed, text has its leading newlines removed, and the
-  newlines between `</think>`, text and `<tool_call>` blocks are not
-  text.
+- The result does not depend on how the text is cut into pieces (tested
+  for every cut of every test text and for random cuts). Consecutive
+  events of one kind may be merged or split differently; what is
+  guaranteed is the concatenation per kind and the list of calls.
+- Text and reasoning are emitted as early as possible. Held back is only
+  a suffix of the input that is a proper prefix of a tag that matters in
+  the current mode (text: `<think>`, `<tool_call>`, `</think>`;
+  reasoning: `</think>`), and the newlines of the whitespace rule.
+  Inside a tool call everything is held until `</tool_call>`.
+- Whitespace, mirroring the template, so that a parsed turn renders back
+  to the tokens that were generated:
+  - Reasoning has its leading and trailing newlines removed (the
+    template's `strip('\n')`); newlines inside stay. `<think>\n\n</think>`
+    gives no reasoning event.
+  - Text has its leading newlines removed at the start of the stream and
+    after `</think>` and after `</tool_call>` (`lstrip('\n')`).
+  - Exactly one newline directly before `<tool_call>` is not text (the
+    template writes it between the text and the first call, and between
+    calls); a second one stays in the text. Newlines before `<think>`
+    are text.
+  - Newlines after `</tool_call>` are dropped until text starts; a final
+    newline of the text, not followed by a call, stays.
+  - So: for generated text `<think>\nR\n</think>\n\nT` followed by
+    `\n<tool_call>...</tool_call>` per call (no `\n` before the first if
+    `T` is empty), with `R` and `T` not starting with a newline and `R`
+    not ending with one, the assistant message
+    `ChatMessage(:assistant, T; reasoning = R, tool_calls = ...)` renders
+    as exactly that text followed by `<|im_end|>\n`. With thinking off
+    the `<think>...</think>\n\n` part is in the prompt, not generated.
+    Other texts are rewritten into this form.
+- Tags that do not fit are literal: `</think>` in text mode (no block was
+  opened), `</tool_call>` in text mode, and `<think>` or `<tool_call>`
+  inside reasoning are text or reasoning as written. A second `<think>`
+  in text mode opens another reasoning block; its reasoning is appended
+  to the first. Text before `<think>` stays text.
 - A tool call is emitted whole when its closing tag arrives. Its
-  `arguments` is the JSON text of the arguments object; its `id` is "".
-  A block that is not such an object, or is still open at `finish!`
-  and does not parse, is emitted as text, tags included, so that
-  nothing the model wrote is lost.
+  `arguments` is the exact JSON text the model wrote for the object
+  (found with a small scanner after the whole block has been checked
+  with `JSON.parse`; if the scanner fails the object is written again in
+  Python's `json.dumps` format); its `id` is "". A block that is not
+  `{"name": string, "arguments": object}`, or is still open at `finish!`
+  and does not parse, is emitted as text, tags and the newline before
+  the opening tag included, so that nothing the model wrote is lost. A
+  block that is still open at `finish!` but parses is a call.
+- `finish!` releases everything held back (an unfinished tag becomes
+  text; reasoning loses its trailing newlines) and returns nothing when
+  called again. `feed!` after `finish!` raises `ArgumentError`.
 
 ## 11. `ops/reference.jl`
 

@@ -1,0 +1,1657 @@
+[
+ {
+  "name": "user_only",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hello"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "system_user",
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are helpful."
+   },
+   {
+    "role": "user",
+    "content": "Hello"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\nYou are helpful.<|im_end|>\n<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "no_generation_prompt",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hello"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nHello<|im_end|>\n"
+ },
+ {
+  "name": "thinking_true_explicit",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hello"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "thinking_false",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hello"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": false,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+ },
+ {
+  "name": "thinking_false_no_gen",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hello"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": false,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nHello<|im_end|>\n"
+ },
+ {
+  "name": "multi_turn",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   },
+   {
+    "role": "assistant",
+    "content": "Hello!"
+   },
+   {
+    "role": "user",
+    "content": "How are you?"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHello!<|im_end|>\n<|im_start|>user\nHow are you?<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "multi_turn_system",
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Hi"
+   },
+   {
+    "role": "assistant",
+    "content": "Hello!"
+   },
+   {
+    "role": "user",
+    "content": "Bye"
+   },
+   {
+    "role": "assistant",
+    "content": "Goodbye."
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHello!<|im_end|>\n<|im_start|>user\nBye<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nGoodbye.<|im_end|>\n"
+ },
+ {
+  "name": "system_only",
+  "messages": [
+   {
+    "role": "system",
+    "content": "Only a system message."
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\nOnly a system message.<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "system_in_the_middle",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   },
+   {
+    "role": "system",
+    "content": "Late instruction."
+   },
+   {
+    "role": "assistant",
+    "content": "Hello"
+   },
+   {
+    "role": "user",
+    "content": "Again"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nHi<|im_end|>\n<|im_start|>system\nLate instruction.<|im_end|>\n<|im_start|>assistant\nHello<|im_end|>\n<|im_start|>user\nAgain<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "assistant_first",
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "I start."
+   },
+   {
+    "role": "user",
+    "content": "Ok"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>assistant\nI start.<|im_end|>\n<|im_start|>user\nOk<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tools_no_system",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather in Paris?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "The city name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ]
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   }
+  ],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\nWeather in Paris?<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tools_with_system",
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a weather bot."
+   },
+   {
+    "role": "user",
+    "content": "Weather in Paris?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "The city name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ]
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   }
+  ],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\nYou are a weather bot.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\nWeather in Paris?<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tools_two_no_gen",
+  "messages": [
+   {
+    "role": "user",
+    "content": "x"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "The city name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ]
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "ping",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>system\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"ping\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\nx<|im_end|>\n"
+ },
+ {
+  "name": "tools_nested_non_ascii",
+  "messages": [
+   {
+    "role": "system",
+    "content": "Plan trips."
+   },
+   {
+    "role": "user",
+    "content": "東京 → 大阪?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "book_trip",
+     "description": "Réserver un voyage: 東京 → 大阪, naïve café \"quoted\" \\ back\tslash\nand a newline, emoji 🚀, and <angle> & 'single'.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "traveller": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "age": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 150
+         },
+         "vip": {
+          "type": "boolean",
+          "default": false
+         },
+         "nickname": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "default": null
+         }
+        },
+        "required": [
+         "name"
+        ]
+       },
+       "legs": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "from": {
+           "type": "string",
+           "enum": [
+            "東京",
+            "Zürich"
+           ]
+          },
+          "to": {
+           "type": "string"
+          },
+          "price": {
+           "type": "number",
+           "minimum": 0.5,
+           "maximum": 1e-05,
+           "default": 1.0
+          }
+         }
+        },
+        "minItems": 1
+       },
+       "ratios": {
+        "type": "array",
+        "items": [
+         0.1,
+         2.5e+20,
+         1e+16,
+         1000000000000000.0,
+         123456789.125,
+         -0.0,
+         3
+        ]
+       },
+       "big": {
+        "type": "integer",
+        "maximum": 12345678901234567890
+       },
+       "choice": {
+        "enum": [
+         1,
+         2.0,
+         "three",
+         true,
+         null,
+         [],
+         {}
+        ]
+       },
+       "ctrl": {
+        "description": "bell \u0007 del  nul \u0000"
+       }
+      },
+      "required": [
+       "traveller",
+       "legs"
+      ],
+      "additionalProperties": false
+     }
+    }
+   }
+  ],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\nPlan trips.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"book_trip\", \"description\": \"Réserver un voyage: 東京 → 大阪, naïve café \\\"quoted\\\" \\\\ back\\tslash\\nand a newline, emoji 🚀, and <angle> & 'single'.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"traveller\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}, \"age\": {\"type\": \"integer\", \"minimum\": 0, \"maximum\": 150}, \"vip\": {\"type\": \"boolean\", \"default\": false}, \"nickname\": {\"type\": [\"string\", \"null\"], \"default\": null}}, \"required\": [\"name\"]}, \"legs\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"from\": {\"type\": \"string\", \"enum\": [\"東京\", \"Zürich\"]}, \"to\": {\"type\": \"string\"}, \"price\": {\"type\": \"number\", \"minimum\": 0.5, \"maximum\": 1e-05, \"default\": 1.0}}}, \"minItems\": 1}, \"ratios\": {\"type\": \"array\", \"items\": [0.1, 2.5e+20, 1e+16, 1000000000000000.0, 123456789.125, -0.0, 3]}, \"big\": {\"type\": \"integer\", \"maximum\": 12345678901234567890}, \"choice\": {\"enum\": [1, 2.0, \"three\", true, null, [], {}]}, \"ctrl\": {\"description\": \"bell \\u0007 del  nul \\u0000\"}}, \"required\": [\"traveller\", \"legs\"], \"additionalProperties\": false}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\n東京 → 大阪?<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tools_empty_description_and_params",
+  "messages": [
+   {
+    "role": "user",
+    "content": "x"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "ping",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "now",
+     "description": "Current time.",
+     "parameters": {}
+    }
+   }
+  ],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"ping\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}\n{\"type\": \"function\", \"function\": {\"name\": \"now\", \"description\": \"Current time.\", \"parameters\": {}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\nx<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tools_thinking_false",
+  "messages": [
+   {
+    "role": "user",
+    "content": "x"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "The city name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ]
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   }
+  ],
+  "enable_thinking": false,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\nx<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+ },
+ {
+  "name": "empty_tools_list_is_none",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "x"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\nS<|im_end|>\n<|im_start|>user\nx<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "reasoning_last_message",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "It is sunny.",
+    "reasoning_content": "Let me think.\nThe user wants the weather."
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\nLet me think.\nThe user wants the weather.\n</think>\n\nIt is sunny.<|im_end|>\n"
+ },
+ {
+  "name": "reasoning_before_last_user",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q1"
+   },
+   {
+    "role": "assistant",
+    "content": "A1",
+    "reasoning_content": "old thoughts"
+   },
+   {
+    "role": "user",
+    "content": "Q2"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nQ1<|im_end|>\n<|im_start|>assistant\nA1<|im_end|>\n<|im_start|>user\nQ2<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "reasoning_with_newlines",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": "\n\nanswer\n",
+    "reasoning_content": "\n\nabc\n\n\n"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<think>\nabc\n</think>\n\nanswer\n<|im_end|>\n"
+ },
+ {
+  "name": "reasoning_not_last_after_query",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "Let me think.\nThe user wants the weather.",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "It is sunny."
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\nLet me think.\nThe user wants the weather.\n</think>\n\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nsunny\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nIt is sunny.<|im_end|>\n"
+ },
+ {
+  "name": "no_reasoning_not_last_after_query",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Checking.",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "It is sunny.",
+    "reasoning_content": "final thoughts"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\nChecking.\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nsunny\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\nfinal thoughts\n</think>\n\nIt is sunny.<|im_end|>\n"
+ },
+ {
+  "name": "fallback_think_in_content_last",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": "<think>\nabc\n</think>\n\nanswer"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<think>\nabc\n</think>\n\nanswer<|im_end|>\n"
+ },
+ {
+  "name": "fallback_think_in_content_old",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": "<think>\nabc\n</think>\n\nanswer"
+   },
+   {
+    "role": "user",
+    "content": "Q2"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\nanswer<|im_end|>\n<|im_start|>user\nQ2<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "fallback_newlines",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": "<think>\n\nabc\n\n\n</think>\n\n\nanswer\n"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<think>\nabc\n</think>\n\nanswer\n<|im_end|>\n"
+ },
+ {
+  "name": "fallback_text_before_think",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": "pre<think>x</think>y"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<think>\nx\n</think>\n\ny<|im_end|>\n"
+ },
+ {
+  "name": "fallback_no_open_tag",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": "only reasoning\n</think>\n\nanswer"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<think>\nonly reasoning\n</think>\n\nanswer<|im_end|>\n"
+ },
+ {
+  "name": "fallback_two_closers",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": "<think>a</think>b</think>\n\nc"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<think>\na\n</think>\n\nc<|im_end|>\n"
+ },
+ {
+  "name": "fallback_empty_think",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": "<think>\n\n</think>\n\nanswer"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nanswer<|im_end|>\n"
+ },
+ {
+  "name": "reasoning_wins_over_content_tags",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": "<think>x</think>y",
+    "reasoning_content": "r"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<think>\nr\n</think>\n\n<think>x</think>y<|im_end|>\n"
+ },
+ {
+  "name": "assistant_leading_newlines",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": "\n\nanswer"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nanswer<|im_end|>\n"
+ },
+ {
+  "name": "assistant_empty_content",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": ""
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n<|im_end|>\n"
+ },
+ {
+  "name": "assistant_empty_content_old",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Q"
+   },
+   {
+    "role": "assistant",
+    "content": ""
+   },
+   {
+    "role": "user",
+    "content": "Q2"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n<|im_end|>\n<|im_start|>user\nQ2<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tool_call_only",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n"
+ },
+ {
+  "name": "tool_call_with_text",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Let me check.",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nLet me check.\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n"
+ },
+ {
+  "name": "tool_calls_two_no_text",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Zürich\", \"unit\": \"celsius\"}"
+      }
+     }
+    ]
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Zürich\", \"unit\": \"celsius\"}}\n</tool_call><|im_end|>\n"
+ },
+ {
+  "name": "tool_calls_three_with_text",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Checking.",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Zürich\", \"unit\": \"celsius\"}"
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "ping",
+       "arguments": "{}"
+      }
+     }
+    ]
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nChecking.\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Zürich\", \"unit\": \"celsius\"}}\n</tool_call>\n<tool_call>\n{\"name\": \"ping\", \"arguments\": {}}\n</tool_call><|im_end|>\n"
+ },
+ {
+  "name": "tool_call_with_reasoning",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Checking.",
+    "reasoning_content": "Let me think.\nThe user wants the weather.",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\nLet me think.\nThe user wants the weather.\n</think>\n\nChecking.\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n"
+ },
+ {
+  "name": "tool_call_odd_arguments",
+  "messages": [
+   {
+    "role": "user",
+    "content": "x"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "book_trip",
+       "arguments": "{\"traveller\":{\"name\":\"Zoë\"},\"x\":[1,2.50,\"\\u00e9\"]}"
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "ping",
+       "arguments": "{}"
+      }
+     }
+    ]
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nx<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n<tool_call>\n{\"name\": \"book_trip\", \"arguments\": {\"traveller\":{\"name\":\"Zoë\"},\"x\":[1,2.50,\"\\u00e9\"]}}\n</tool_call>\n<tool_call>\n{\"name\": \"ping\", \"arguments\": {}}\n</tool_call><|im_end|>\n"
+ },
+ {
+  "name": "tool_call_old_turn",
+  "messages": [
+   {
+    "role": "user",
+    "content": "W?"
+   },
+   {
+    "role": "assistant",
+    "content": "c",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "ok"
+   },
+   {
+    "role": "user",
+    "content": "Thanks"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nW?<|im_end|>\n<|im_start|>assistant\nc\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nsunny\n</tool_response><|im_end|>\n<|im_start|>assistant\nok<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tool_result_one",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "{\"temp\": 21}"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n{\"temp\": 21}\n</tool_response><|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tool_results_several",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Zürich\", \"unit\": \"celsius\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "sunny"
+   },
+   {
+    "role": "tool",
+    "content": "rainy"
+   },
+   {
+    "role": "tool",
+    "content": "windy"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Zürich\", \"unit\": \"celsius\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nsunny\n</tool_response>\n<tool_response>\nrainy\n</tool_response>\n<tool_response>\nwindy\n</tool_response><|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tool_results_then_answer_then_user",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Zürich\", \"unit\": \"celsius\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "sunny"
+   },
+   {
+    "role": "tool",
+    "content": "rainy"
+   },
+   {
+    "role": "assistant",
+    "content": "Paris sunny, Zürich rainy."
+   },
+   {
+    "role": "user",
+    "content": "Thanks!"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\nS<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Zürich\", \"unit\": \"celsius\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nsunny\n</tool_response>\n<tool_response>\nrainy\n</tool_response><|im_end|>\n<|im_start|>assistant\nParis sunny, Zürich rainy.<|im_end|>\n<|im_start|>user\nThanks!<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tool_results_two_rounds",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "r1"
+   },
+   {
+    "role": "assistant",
+    "content": "b",
+    "reasoning_content": "more",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Zürich\", \"unit\": \"celsius\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "r2"
+   },
+   {
+    "role": "tool",
+    "content": "r3"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\na\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nr1\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\nmore\n</think>\n\nb\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Zürich\", \"unit\": \"celsius\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nr2\n</tool_response>\n<tool_response>\nr3\n</tool_response><|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tool_result_thinking_false",
+  "messages": [
+   {
+    "role": "user",
+    "content": "W?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "sunny"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": false,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nW?<|im_end|>\n<|im_start|>assistant\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nsunny\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+ },
+ {
+  "name": "tool_message_first",
+  "messages": [
+   {
+    "role": "tool",
+    "content": "orphan"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\n<tool_response>\norphan\n</tool_response><|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "tool_contents_with_newlines",
+  "messages": [
+   {
+    "role": "user",
+    "content": "W?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "\n\nline\n\n"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\nW?<|im_end|>\n<|im_start|>assistant\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n\n\nline\n\n\n</tool_response><|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "user_looks_like_tool_response",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Real question"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": "<tool_response>\nsunny\n</tool_response>"
+   },
+   {
+    "role": "assistant",
+    "content": "It is sunny.",
+    "reasoning_content": "r"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nReal question<|im_end|>\n<|im_start|>assistant\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nsunny\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\nr\n</think>\n\nIt is sunny.<|im_end|>\n"
+ },
+ {
+  "name": "user_tool_response_prefix_only",
+  "messages": [
+   {
+    "role": "user",
+    "content": "first"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "reasoning_content": "old"
+   },
+   {
+    "role": "user",
+    "content": "<tool_response> but not closed"
+   },
+   {
+    "role": "assistant",
+    "content": "b",
+    "reasoning_content": "new"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nfirst<|im_end|>\n<|im_start|>assistant\na<|im_end|>\n<|im_start|>user\n<tool_response> but not closed<|im_end|>\n<|im_start|>assistant\n<think>\nnew\n</think>\n\nb<|im_end|>\n"
+ },
+ {
+  "name": "user_tool_response_suffix_only",
+  "messages": [
+   {
+    "role": "user",
+    "content": "first"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "reasoning_content": "old"
+   },
+   {
+    "role": "user",
+    "content": "not opened </tool_response>"
+   },
+   {
+    "role": "assistant",
+    "content": "b",
+    "reasoning_content": "new"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\nfirst<|im_end|>\n<|im_start|>assistant\na<|im_end|>\n<|im_start|>user\nnot opened </tool_response><|im_end|>\n<|im_start|>assistant\n<think>\nnew\n</think>\n\nb<|im_end|>\n"
+ },
+ {
+  "name": "only_tool_response_user",
+  "messages": [
+   {
+    "role": "user",
+    "content": "<tool_response>\nx\n</tool_response>"
+   },
+   {
+    "role": "assistant",
+    "content": "ok",
+    "reasoning_content": "r"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": false,
+  "rendered": "<|im_start|>user\n<tool_response>\nx\n</tool_response><|im_end|>\n<|im_start|>assistant\nok<|im_end|>\n"
+ },
+ {
+  "name": "content_newlines",
+  "messages": [
+   {
+    "role": "system",
+    "content": "\nsys\n"
+   },
+   {
+    "role": "user",
+    "content": "\n\nhello\n\n"
+   },
+   {
+    "role": "assistant",
+    "content": "\nmid\n"
+   },
+   {
+    "role": "user",
+    "content": "\nlast\n"
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\n\nsys\n<|im_end|>\n<|im_start|>user\n\n\nhello\n\n<|im_end|>\n<|im_start|>assistant\n\nmid\n<|im_end|>\n<|im_start|>user\n\nlast\n<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "empty_user_content",
+  "messages": [
+   {
+    "role": "user",
+    "content": ""
+   }
+  ],
+  "tools": [],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>user\n<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "name": "full_agent_with_tools",
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are an agent."
+   },
+   {
+    "role": "user",
+    "content": "Weather in Paris and Zürich?"
+   },
+   {
+    "role": "assistant",
+    "content": "I will check.",
+    "reasoning_content": "Let me think.\nThe user wants the weather.",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"city\": \"Zürich\", \"unit\": \"celsius\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "sunny"
+   },
+   {
+    "role": "tool",
+    "content": "rainy"
+   },
+   {
+    "role": "assistant",
+    "content": "Paris is sunny; Zürich rainy.",
+    "reasoning_content": "Summarise."
+   },
+   {
+    "role": "user",
+    "content": "And tomorrow?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "The city name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ]
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "book_trip",
+     "description": "Réserver un voyage: 東京 → 大阪, naïve café \"quoted\" \\ back\tslash\nand a newline, emoji 🚀, and <angle> & 'single'.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "traveller": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "age": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 150
+         },
+         "vip": {
+          "type": "boolean",
+          "default": false
+         },
+         "nickname": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "default": null
+         }
+        },
+        "required": [
+         "name"
+        ]
+       },
+       "legs": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "from": {
+           "type": "string",
+           "enum": [
+            "東京",
+            "Zürich"
+           ]
+          },
+          "to": {
+           "type": "string"
+          },
+          "price": {
+           "type": "number",
+           "minimum": 0.5,
+           "maximum": 1e-05,
+           "default": 1.0
+          }
+         }
+        },
+        "minItems": 1
+       },
+       "ratios": {
+        "type": "array",
+        "items": [
+         0.1,
+         2.5e+20,
+         1e+16,
+         1000000000000000.0,
+         123456789.125,
+         -0.0,
+         3
+        ]
+       },
+       "big": {
+        "type": "integer",
+        "maximum": 12345678901234567890
+       },
+       "choice": {
+        "enum": [
+         1,
+         2.0,
+         "three",
+         true,
+         null,
+         [],
+         {}
+        ]
+       },
+       "ctrl": {
+        "description": "bell \u0007 del  nul \u0000"
+       }
+      },
+      "required": [
+       "traveller",
+       "legs"
+      ],
+      "additionalProperties": false
+     }
+    }
+   }
+  ],
+  "enable_thinking": true,
+  "add_generation_prompt": true,
+  "rendered": "<|im_start|>system\nYou are an agent.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"book_trip\", \"description\": \"Réserver un voyage: 東京 → 大阪, naïve café \\\"quoted\\\" \\\\ back\\tslash\\nand a newline, emoji 🚀, and <angle> & 'single'.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"traveller\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}, \"age\": {\"type\": \"integer\", \"minimum\": 0, \"maximum\": 150}, \"vip\": {\"type\": \"boolean\", \"default\": false}, \"nickname\": {\"type\": [\"string\", \"null\"], \"default\": null}}, \"required\": [\"name\"]}, \"legs\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"from\": {\"type\": \"string\", \"enum\": [\"東京\", \"Zürich\"]}, \"to\": {\"type\": \"string\"}, \"price\": {\"type\": \"number\", \"minimum\": 0.5, \"maximum\": 1e-05, \"default\": 1.0}}}, \"minItems\": 1}, \"ratios\": {\"type\": \"array\", \"items\": [0.1, 2.5e+20, 1e+16, 1000000000000000.0, 123456789.125, -0.0, 3]}, \"big\": {\"type\": \"integer\", \"maximum\": 12345678901234567890}, \"choice\": {\"enum\": [1, 2.0, \"three\", true, null, [], {}]}, \"ctrl\": {\"description\": \"bell \\u0007 del  nul \\u0000\"}}, \"required\": [\"traveller\", \"legs\"], \"additionalProperties\": false}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\nWeather in Paris and Zürich?<|im_end|>\n<|im_start|>assistant\nI will check.\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Zürich\", \"unit\": \"celsius\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\nsunny\n</tool_response>\n<tool_response>\nrainy\n</tool_response><|im_end|>\n<|im_start|>assistant\nParis is sunny; Zürich rainy.<|im_end|>\n<|im_start|>user\nAnd tomorrow?<|im_end|>\n<|im_start|>assistant\n"
+ }
+]
