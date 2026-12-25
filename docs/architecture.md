@@ -113,16 +113,24 @@ bf16_to_f32(x::UInt16) -> Float32
 
 - `raw_tensor` returns an array over the mapped bytes with the element
   type of the file: `Float32`, `Float16`, `Int64` and so on, and
-  `UInt16` for `:BF16` (Julia has no bfloat16 type). It must not copy
-  when the offset is a multiple of the element size; otherwise it may.
+  `UInt16` for `:BF16` (Julia has no bfloat16 type) and `UInt8` for
+  `:BOOL` (a byte other than 0 or 1 is not a valid `Bool`). It does not
+  copy when the offset is a multiple of the element size; otherwise it
+  copies. The memory is read-only: writing to it crashes. The array
+  keeps the mapping alive (through a finalizer), so it may outlive the
+  `SafeTensors`.
 - `tensor(st, name, Float32)` converts `:F64`, `:F32`, `:F16`, `:BF16`
   to a new `Array{Float32}`. A bfloat16 value is the upper 16 bits of a
   `Float32`, so the conversion is exact.
 - `write_safetensors` takes a dictionary (or vector of pairs, order
   kept) from names to arrays of `Float32`, `Float16`, `Int32`, `Int64`,
-  `UInt8`. An array of size `(dn, ..., d1)` is written with shape
+  `UInt8` (a dictionary is written in sorted order of names). Beware
+  that a Julia literal `["a" => x, "b" => y]` converts all arrays to one
+  element type; write `Pair{String, Any}[...]` for mixed types. An array of size `(dn, ..., d1)` is written with shape
   `[d1, ..., dn]`, so that reading gives back the same array. The header
-  is padded with spaces so that the data starts at a multiple of 8.
+  is padded with spaces so that the data starts at a multiple of 8
+  (tensors follow each other without gaps, so a tensor after a smaller
+  element type may be unaligned).
 - Malformed input (short file, header length beyond the file, offsets
   outside the data, size not matching shape and dtype, unknown dtype)
   raises `FormatError` naming the path and the tensor.
@@ -141,10 +149,15 @@ sample(logits::AbstractVector{<:Real}, params, rng; allowed = nothing)
     -> Int32                       # a 0-based token id
 ```
 
-- Greedy takes the largest logit; ties go to the lowest id.
+- Greedy takes the largest logit; ties go to the lowest id. The other
+  fields are ignored when the temperature is 0. A negative temperature
+  or `top_k`, `top_p` outside (0, 1] or `min_p` outside [0, 1] raises
+  `ArgumentError`, as does an `allowed` that leaves no token.
 - Otherwise, in this order, as in `transformers`: divide by the
   temperature; keep the `top_k` largest; keep the smallest set of the
-  most probable tokens whose probability sums to `top_p` or more; drop
+  most probable tokens whose probability sums to `top_p` or more (ties
+  with the smallest kept `top_k` logit are kept, as in `transformers`;
+  among equal probabilities the lower id comes first); drop
   tokens whose probability is below `min_p` times the largest; draw
   from what is left, renormalised.
 - `allowed`, if given, is a collection of 0-based ids or a `BitVector`
@@ -180,11 +193,24 @@ ModelConfig(; kwargs...)           # for tests and tiny models
 ```
 
 `load_config` reads `config.json` and, if present,
-`generation_config.json` (its `eos_token_id` list, `temperature`,
-`top_k`, `top_p`). The family comes from `model_type`; an unsupported
-one raises `ArgumentError` listing the supported ones. `head_dim`
-defaults to `hidden_size ÷ num_heads` when the file has none. Note that
-for Qwen3 `num_heads * head_dim` differs from `hidden_size`
+`generation_config.json` (its `eos_token_id`, `temperature`, `top_k`,
+`top_p`, `min_p`; absent ones keep the `SamplingParams` defaults). The
+family comes from `model_type`; an unsupported one raises
+`ArgumentError` listing the supported ones, as does a `rope_scaling`
+other than null or the default type (it is not implemented). A missing
+`config.json` raises `ArgumentError`; invalid JSON or a missing
+`vocab_size`, `hidden_size`, `intermediate_size`, `num_hidden_layers` or
+`num_attention_heads` raises `FormatError`. Defaults for the rest
+(a null counts as missing): `num_key_value_heads` = `num_heads`,
+`head_dim` = `hidden_size ÷ num_heads`, `rms_norm_eps` 1e-6,
+`rope_theta` 10000, `max_position_embeddings` 2048,
+`tie_word_embeddings` false. The eos ids are those of
+`generation_config.json` if it has them, else of `config.json` (an
+integer or a list); the bos id is that of `config.json`, else of
+`generation_config.json`. `ModelConfig(; kwargs...)` has the same
+defaults (and `family = :qwen3`); only `vocab_size`, `hidden_size`,
+`intermediate_size`, `num_layers` and `num_heads` are required. Note
+that for Qwen3 `num_heads * head_dim` differs from `hidden_size`
 (0.6B: 16 * 128 = 2048 against 1024).
 
 ## 6. `store.jl`
@@ -212,17 +238,43 @@ Base.keys(w), Base.haskey(w, name), Base.getindex(w, name) -> TensorInfo
 raw_tensor(w, name), tensor(w, name, Float32)   # as in section 3
 ```
 
+- `model_dir` returns an existing directory as it is. Otherwise it reads
+  `refs/<revision>` for the commit hash, or takes `revision` itself as a
+  hash, and returns the snapshot directory, or `nothing`. Names or
+  revisions with `..` raise `ArgumentError`.
 - A model is usable when its directory has `config.json` with a
-  supported `model_type`, `tokenizer.json`, and `model.safetensors` or
-  shards `model-XXXXX-of-YYYYY.safetensors`.
-- `download_model` fetches `config.json`, `generation_config.json`,
-  `tokenizer.json`, `tokenizer_config.json` and the weights from
-  `<endpoint>/<name>/resolve/<revision>/<file>` (endpoint from
-  `$HF_ENDPOINT`, default `https://huggingface.co`) with `Downloads`,
-  into the layout above, writing to a temporary name and renaming, and
-  checks the size and, where the server gives one, the SHA-256. It
-  skips files that are complete. The unit tests exercise it against
-  `file://` URLs or a local server, never the network.
+  supported `model_type`, `tokenizer.json`, and `model.safetensors` or a
+  complete set of shards `model-XXXXX-of-YYYYY.safetensors` (all
+  YYYYY of them). `list_models` checks every snapshot.
+- `open_weights` prefers `model.safetensors`. No weights or an
+  incomplete set of shards raises `ArgumentError`; a tensor name in two
+  shards raises `FormatError`. There is no use of
+  `model.safetensors.index.json`: the shards are read.
+- `download_model` first asks the Hub for the file list and the commit:
+  `GET <endpoint>/api/models/<name>/revision/<revision>?blobs=true`,
+  whose reply has `sha` and `siblings` (`rfilename`, `size`,
+  `lfs.sha256` for large files). It fetches `config.json`,
+  `generation_config.json`, `tokenizer.json`, `tokenizer_config.json`
+  (those that exist) and `model.safetensors` or the shards (the
+  complete set of the first `-of-YYYYY` found) from
+  `<endpoint>/<name>/resolve/<sha>/<file>` (endpoint from
+  `$HF_ENDPOINT`, default `https://huggingface.co`; `$HF_TOKEN`, if
+  set, is sent as a bearer token) with `Downloads`. Files are real files
+  in `snapshots/<sha>/`, not links into a `blobs/` directory, like the
+  files of the model already in the cache. A file is written as
+  `<file>.incomplete` and renamed after its size and, where known, its
+  SHA-256 are checked (`FormatError` on a mismatch; the partial file is
+  deleted). A file of the right size is skipped, and an existing
+  `.incomplete` file is continued with a `Range` request (a server that
+  sends the whole file instead replaces it). `refs/<revision>` is
+  written last, so `model_dir` does not find an unfinished download. A
+  repository without `config.json`, `tokenizer.json` or complete weights
+  raises `FormatError`. `progress(file, bytes_done, bytes_total)` is
+  called during a transfer.
+- The unit tests exercise it through a private keyword `listing`, a
+  function `(endpoint, name, revision) -> (sha, files)` that replaces the
+  request to the Hub, against `file://` URLs and a local HTTP server,
+  never the network.
 
 ## 7. `tokenizer.jl`
 
