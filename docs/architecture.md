@@ -504,7 +504,9 @@ attention(q, k, v, n) -> (head_dim, heads, T)
   `h = head_dim ÷ 2` and `angle(i, p) = p / theta ^ ((i - 1) / h)` for
   `i` in `1:h`, component `i` pairs with component `i + h` (not with
   its neighbour): `x[i] <- x[i] cos - x[i + h] sin` and
-  `x[i + h] <- x[i + h] cos + x[i] sin`.
+  `x[i + h] <- x[i + h] cos + x[i] sin`. The table is computed in
+  `Float64` and rounded once to `Float32`; it covers the positions
+  `0:positions - 1`, and `rope!` raises `ArgumentError` outside it.
 - `attention`: `q` holds the queries of the last `T` of `n` positions;
   `k` and `v` are `(head_dim, kv_heads, capacity)` with `capacity >= n`
   and the first `n` filled. Query `t` (1-based) sees keys `1 : n - T + t`.
@@ -518,17 +520,23 @@ mutable struct KVCache{A}
     k::Vector{A}              # per layer: (head_dim, kv_heads, capacity)
     v::Vector{A}
     len::Int                  # positions filled
+    max_positions::Int        # the model's limit, for reserve!
 end
 
 KVCache(model; capacity = 4096)
 Base.length(c), capacity(c)
 reserve!(c, n)                # room for n positions; keeps the contents
-truncate!(c, n)               # forget positions n and later
+truncate!(c, n)               # keep the first n positions
 Base.empty!(c)
 ```
 
-`reserve!` grows geometrically up to the model's `max_positions`, and
-raises `ArgumentError` beyond it.
+`KVCache(model; capacity)` is defined in `model.jl` (it needs `Model`);
+`capacity` is clamped to `max_positions`, and the arrays are made with
+`similar` from the model's embedding, so they have the array type of the
+weights. `reserve!` grows geometrically (at least doubling) up to
+`max_positions`, and raises `ArgumentError` beyond it, leaving the cache
+as it was. `truncate!(c, n)` needs `0 <= n <= length(c)`, else
+`ArgumentError`.
 
 ## 13. `model.jl`
 
@@ -558,7 +566,17 @@ forward!(model, cache, tokens; all_logits = false, trace = nothing)
 following, appends their keys and values to the cache, and returns the
 logits of the last position, `(vocab,)`, or of all, `(vocab, T)`.
 `trace`, if given, is called as `trace(name, array)` after the embedding
-and after each layer, for finding where a port diverges.
+and after each layer, for finding where a port diverges. The names are
+`"embed"` and `"layers.<i>"` with `i` the 0-based layer, as in the file;
+the array of the last layer is before the final norm.
+
+`forward!` raises `ArgumentError` for no tokens, an id outside
+`0:vocab_size - 1`, or more positions than the cache can hold up to
+`max_positions`, before it changes the cache. `load_model` raises
+`FormatError` for a missing tensor or one of the wrong size, and
+`ArgumentError` for a directory without weights or an unsupported
+`head_dim` or head count (odd `head_dim`; `num_heads` not a multiple of
+`num_kv_heads`); a name that `model_dir` finds is accepted for `dir`.
 
 One layer of Qwen3, with `x` the hidden states:
 

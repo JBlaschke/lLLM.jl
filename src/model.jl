@@ -1,2 +1,164 @@
 # Model, load_model, forward!.
-# Not implemented yet; the contract is docs/architecture.md, section 13.
+# The contract is docs/architecture.md, section 13.
+
+export LayerWeights, Model, load_model, forward!
+
+"The weights of one decoder layer; matrices are `(in, out)`, as stored."
+struct LayerWeights{M, V}
+    attn_norm::V
+    q::M
+    k::M
+    v::M
+    o::M
+    q_norm::V
+    k_norm::V
+    mlp_norm::V
+    gate::M
+    up::M
+    down::M
+end
+
+"""
+    Model
+
+A decoder: configuration, weights and rotary table. `head` is the same
+array as `embed` when the embeddings are tied.
+"""
+struct Model{M, V}
+    config::ModelConfig
+    embed::M
+    layers::Vector{LayerWeights{M, V}}
+    final_norm::V
+    head::M
+    rope::RopeTable
+end
+
+"""
+    KVCache(model; capacity = 4096)
+
+An empty cache for `model`, with room for `capacity` positions (at most
+`model.config.max_positions`), of the array type of the model's weights.
+"""
+function KVCache(model::Model{M}; capacity::Integer = 4096) where {M}
+    cfg = model.config
+    cap = min(capacity, cfg.max_positions)
+    fresh() = similar(model.embed, cfg.head_dim, cfg.num_kv_heads, cap)
+    return KVCache(
+        [fresh() for _ in 1:cfg.num_layers],
+        [fresh() for _ in 1:cfg.num_layers],
+        0,
+        cfg.max_positions
+    )
+end
+
+function _weight(w, name, dims...)
+    haskey(w, name) || throw(FormatError("tensor $name is missing"))
+    x = tensor(w, name, Float32)
+    size(x) == dims || throw(FormatError(
+        "tensor $name has size $(size(x)), expected $dims"
+    ))
+    return x
+end
+
+"""
+    load_model(dir) -> Model{Matrix{Float32}, Vector{Float32}}
+
+Load a model from a directory (or a name `model_dir` finds) as `Float32`
+arrays. Tied embeddings are not read twice: `head === embed`.
+"""
+function load_model(dir::AbstractString)
+    if !isdir(dir)
+        found = model_dir(dir)
+        found === nothing && throw(ArgumentError("no model $dir"))
+        dir = found
+    end
+    cfg = load_config(dir)
+    cfg.family == :qwen3 || throw(ArgumentError("unsupported family"))
+    cfg.head_dim % 2 == 0 || throw(ArgumentError("head_dim must be even"))
+    cfg.num_heads % cfg.num_kv_heads == 0 || throw(ArgumentError(
+        "num_heads must be a multiple of num_kv_heads"
+    ))
+    w = open_weights(dir)
+
+    H  = cfg.hidden_size
+    hd = cfg.head_dim
+    nq = cfg.num_heads * hd
+    nk = cfg.num_kv_heads * hd
+    F  = cfg.intermediate_size
+    V  = cfg.vocab_size
+
+    layers = map(0:cfg.num_layers - 1) do i
+        p = "model.layers.$i."
+        LayerWeights(
+            _weight(w, p * "input_layernorm.weight", H),
+            _weight(w, p * "self_attn.q_proj.weight", H, nq),
+            _weight(w, p * "self_attn.k_proj.weight", H, nk),
+            _weight(w, p * "self_attn.v_proj.weight", H, nk),
+            _weight(w, p * "self_attn.o_proj.weight", nq, H),
+            _weight(w, p * "self_attn.q_norm.weight", hd),
+            _weight(w, p * "self_attn.k_norm.weight", hd),
+            _weight(w, p * "post_attention_layernorm.weight", H),
+            _weight(w, p * "mlp.gate_proj.weight", H, F),
+            _weight(w, p * "mlp.up_proj.weight", H, F),
+            _weight(w, p * "mlp.down_proj.weight", F, H)
+        )
+    end
+    embed = _weight(w, "model.embed_tokens.weight", H, V)
+    head  = cfg.tie_embeddings ? embed : _weight(w, "lm_head.weight", H, V)
+    return Model(
+        cfg,
+        embed,
+        layers,
+        _weight(w, "model.norm.weight", H),
+        head,
+        rope_table(hd, cfg.rope_theta, cfg.max_positions)
+    )
+end
+
+"""
+    forward!(model, cache, tokens; all_logits = false, trace = nothing)
+
+Run the 0-based `tokens` at the positions after those in `cache`, append
+their keys and values to it, and return the logits of the last position
+`(vocab,)`, or of all positions `(vocab, T)`. `trace(name, x)` is called
+with the hidden states after the embedding (`"embed"`) and after each
+layer (`"layers.<i>"`, `i` from 0).
+"""
+function forward!(
+            model::Model, cache::KVCache, tokens::AbstractVector{<:Integer};
+            all_logits = false, trace = nothing
+        )
+    cfg = model.config
+    hd  = cfg.head_dim
+    eps = cfg.rms_norm_eps
+    T   = length(tokens)
+    p0  = length(cache)
+    n   = p0 + T
+    T > 0 || throw(ArgumentError("no tokens"))
+    all(t -> 0 <= t < cfg.vocab_size, tokens) || throw(ArgumentError(
+        "token id outside 0:$(cfg.vocab_size - 1)"
+    ))
+    reserve!(cache, n)
+
+    x = embed(model.embed, tokens)
+    trace === nothing || trace("embed", x)
+    for (i, L) in enumerate(model.layers)
+        a = rmsnorm(x, L.attn_norm, eps)
+        q = rmsnorm(reshape(linear(L.q, a), hd, :, T), L.q_norm, eps)
+        k = rmsnorm(reshape(linear(L.k, a), hd, :, T), L.k_norm, eps)
+        v = reshape(linear(L.v, a), hd, :, T)
+        rope!(q, model.rope, p0)
+        rope!(k, model.rope, p0)
+        copyto!(view(cache.k[i], :, :, p0 + 1:n), k)
+        copyto!(view(cache.v[i], :, :, p0 + 1:n), v)
+        att = attention(q, cache.k[i], cache.v[i], n)
+        x  += linear(L.o, reshape(att, :, T))
+        m   = rmsnorm(x, L.mlp_norm, eps)
+        x  += linear(L.down, swiglu(linear(L.gate, m), linear(L.up, m)))
+        trace === nothing || trace("layers.$(i - 1)", x)
+    end
+    cache.len = n
+
+    last = all_logits ? x : x[:, T]
+    return linear(model.head, rmsnorm(last, model.final_norm, eps))
+end

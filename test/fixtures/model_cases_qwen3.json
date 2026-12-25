@@ -1,0 +1,14 @@
+{
+ "p0": {
+  "text": "The capital of France is Paris, and it lies on the Seine.",
+  "tokens": 15
+ },
+ "p1": {
+  "text": "<|im_start|>system\nYou are a terse assistant.<|im_end|>\n<|im_start|>user\nWhat is 17 times 23? Answer briefly.<|im_end|>\n<|im_start|>assistant\n",
+  "tokens": 32
+ },
+ "p2": {
+  "text": "Zürich, Köln and São Paulo are cities where people write naïve café menus with déjà vu. 東京は日本の首都であり、人口が多い。مرحبا بالعالم، هذا نص قصير بالعربية. Привет, мир! Prices: €12.50, £9, ¥1000. Emoji: 🙂🚀. The quick brown fox jumps over the lazy dog; sphinx of black quartz, judge my vow. In 1969 humans first walked on the Moon, and the computers that guided them had less memory than a modern greeting card. Ελληνικά, עברית, हिन्दी and 한국어 all appear here too. Zürich, Köln and São Paulo are cities where people write naïve café menus with déjà vu. 東京は日本の首都であり、人口が多い。مرحبا بالعالم، هذا نص قصير بالعربية. Привет, мир! Prices: €12.50, £9, ¥1000. Emoji: 🙂🚀. The quick brown fox jumps over the lazy dog; sphinx of black quartz, judge my vow. In 1969 humans first walked on the Moon, and the computers that guided them had less memory than a modern greeting card. Ελληνικά, עברית, हिन्दी and 한국어 all appear here too. ",
+  "tokens": 200
+ }
+}
