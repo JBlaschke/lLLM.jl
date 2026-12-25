@@ -52,7 +52,11 @@ function lLLM.linear(Wt::MtlMatrix{<:W16}, x::MtlMatrix{Float32})
     T = size(x, 2)
     y = alloc(size(Wt, 2), T)
     if T == 1
-        gemv!(reshape(y, :), Wt, reshape(x, :))
+        yv = reshape(y, :)
+        xv = reshape(x, :)
+        gemv!(yv, Wt, xv)
+        Metal.unsafe_free!(yv)
+        Metal.unsafe_free!(xv)
     else
         mul!(y, Wt', x)
     end
@@ -67,10 +71,14 @@ function lLLM.rmsnorm(x::MtlArray{Float32}, w::MtlVector{Float32}, eps)
     out = similar(x)
     S   = rows <= 256 ? 1 : 4
     x2  = reshape(x, rows, :)
+    o2  = reshape(out, rows, :)
     launch(
-        rmsnorm_kernel!, reshape(out, rows, :), x2, w, Float32(eps), Val(S);
+        rmsnorm_kernel!, o2, x2, w, Float32(eps), Val(S);
         threads = 32S, groups = size(x2, 2)
     )
+    # a reshape holds its own reference to the buffer
+    x2 === x || Metal.unsafe_free!(x2)
+    o2 === out || Metal.unsafe_free!(o2)
     return out
 end
 
@@ -81,6 +89,7 @@ function lLLM.embed(E::MtlMatrix{<:W16}, tokens::AbstractVector{<:Integer})
         embed_kernel!, out, reinterpret(UInt16, E), ids, _format(eltype(E));
         threads = 256, groups = cld(length(out), 256)
     )
+    Metal.unsafe_free!(ids)
     return out
 end
 

@@ -238,6 +238,40 @@ end
     @test isempty(ctx.tokens) && isempty(ctx.cache.k)
 end
 
+# A pass makes dozens of temporaries per layer, and every reshape of one
+# holds its memory too; none may be left to the collector.
+@testset "forward! leaves no temporaries on the GPU" begin
+    allocated() = Int(Metal.device().currentAllocatedSize)
+    ids   = tokens(cases[end])[1:30]
+    cache = KVCache(gpu; capacity = 64)
+    forward!(gpu, cache, ids)
+    forward!(gpu, cache, ids[1:1])
+    truncate!(cache, 0)
+    Metal.synchronize()
+    GC.gc()
+    before = allocated()
+
+    GC.enable(false)
+    try
+        for _ in 1:5
+            truncate!(cache, 0)
+            lg = forward!(gpu, cache, ids)
+            lLLM._host(lg)
+            lg = forward!(gpu, cache, ids[1:1])
+            lLLM._host(lg)
+            lg = forward!(gpu, cache, ids[1:3]; all_logits = true)
+            lLLM._host(lg)
+        end
+        Metal.synchronize()
+        # no pass has left anything behind: the pool of the allocator may
+        # keep a few small buffers, a leak would be megabytes
+        @test allocated() - before < 100_000
+    finally
+        GC.enable(true)
+    end
+    release!(cache)
+end
+
 @testset "limits and arguments" begin
     cache = KVCache(gpu; capacity = 8)
     forward!(gpu, cache, Int32[1, 2, 3])

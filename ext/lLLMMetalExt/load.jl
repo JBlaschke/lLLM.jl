@@ -92,12 +92,19 @@ function lLLM._load_model(::Val{:metal}, dir)
     )
 end
 
-lLLM._host(x::MtlArray) = Array(x)
+function lLLM._host(x::MtlArray)
+    host = Array(x)
+    Metal.unsafe_free!(x)
+    return host
+end
 lLLM._cache_array(::MtlArray, dims...) = alloc(dims...)
 
-# A kernel that still runs may read or write the array.
+# No synchronisation: a command buffer retains the buffers it uses, so a
+# kernel that is still queued or running keeps the memory until it is done
+# (Metal.jl 1.13, the Metal 3 command API; with Metal 4 `free` defers the
+# release itself). This only drops one reference, so every wrapper of the
+# buffer (reshape, view, reinterpret) has to be freed as well.
 function lLLM._free!(A::MtlArray)
-    Metal.synchronize()
     Metal.unsafe_free!(A)
     return nothing
 end

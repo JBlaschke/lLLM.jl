@@ -162,27 +162,57 @@ function forward!(
     ))
     reserve!(cache, n)
 
+    # Arrays that the pass is done with are given back through `_free!`:
+    # on the GPU the collector would keep them until Metal.jl forces a
+    # collection. A caller of `trace` may keep what it is given, so
+    # nothing it has seen is freed.
+    keep = trace !== nothing
     x = embed(model.embed, tokens)
     trace === nothing || trace("embed", x)
     for (i, L) in enumerate(model.layers)
-        a = rmsnorm(x, L.attn_norm, eps)
-        q = rmsnorm(reshape(linear(L.q, a), hd, :, T), L.q_norm, eps)
-        k = rmsnorm(reshape(linear(L.k, a), hd, :, T), L.k_norm, eps)
-        v = reshape(linear(L.v, a), hd, :, T)
+        a  = rmsnorm(x, L.attn_norm, eps)
+        qp = linear(L.q, a)
+        kp = linear(L.k, a)
+        vp = linear(L.v, a)
+        _free!(a)
+        q0 = reshape(qp, hd, :, T)
+        k0 = reshape(kp, hd, :, T)
+        v  = reshape(vp, hd, :, T)
+        q  = rmsnorm(q0, L.q_norm, eps)
+        k  = rmsnorm(k0, L.k_norm, eps)
+        _free!(q0, qp, k0, kp)
         rope!(q, model.rope, p0)
         rope!(k, model.rope, p0)
         _store!(cache.k[i], k, p0)
         _store!(cache.v[i], v, p0)
-        att = attention(q, cache.k[i], cache.v[i], n)
-        x   = _add(x, linear(L.o, reshape(att, :, T)))
-        m   = rmsnorm(x, L.mlp_norm, eps)
-        x   = _add(
-            x, linear(L.down, swiglu(linear(L.gate, m), linear(L.up, m)))
-        )
+        _free!(k, v, vp)
+        att  = attention(q, cache.k[i], cache.v[i], n)
+        _free!(q)
+        flat = reshape(att, :, T)
+        o    = linear(L.o, flat)
+        _free!(flat, att)
+        y = _add(x, o)
+        keep || _free!(x)
+        _free!(o)
+        m  = rmsnorm(y, L.mlp_norm, eps)
+        g  = linear(L.gate, m)
+        u  = linear(L.up, m)
+        _free!(m)
+        s  = swiglu(g, u)
+        _free!(g, u)
+        d  = linear(L.down, s)
+        _free!(s)
+        x = _add(y, d)
+        _free!(y, d)
         trace === nothing || trace("layers.$(i - 1)", x)
     end
     cache.len = n
 
     last = all_logits ? x : x[:, T]
-    return linear(model.head, rmsnorm(last, model.final_norm, eps))
+    h    = rmsnorm(last, model.final_norm, eps)
+    keep || _free!(x)
+    last === x || _free!(last)
+    logits = linear(model.head, h)
+    _free!(h)
+    return logits
 end

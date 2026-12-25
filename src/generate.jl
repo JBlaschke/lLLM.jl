@@ -34,7 +34,7 @@ function release!(ctx::Context)
 end
 
 # Logits on the CPU, for `sample`; the Metal extension adds a method that
-# copies from the GPU.
+# copies from the GPU and frees the array it is given.
 _host(x) = x
 
 function _common_prefix(a, b)
@@ -74,6 +74,7 @@ function prefill!(
     logits = nothing
     for first in keep + 1:chunk:n
         piece  = tokens[first:min(first + chunk - 1, n)]
+        _free!(logits)
         logits = forward!(ctx.model, ctx.cache, piece)
         append!(ctx.tokens, piece)
     end
@@ -217,7 +218,7 @@ function generate(
         id = sample(logits, sampling, rng)
         if id in eos
             if length(ctx.tokens) < limit
-                forward!(ctx.model, ctx.cache, Int32[id])
+                _free!(forward!(ctx.model, ctx.cache, Int32[id]))
                 push!(ctx.tokens, id)
             end
             finish = :stop

@@ -73,6 +73,7 @@ Base.empty!(c::KVCache) = truncate!(c, 0)
 # it; the Metal extension adds a method that frees them. Arrays on the CPU
 # are left to the collector.
 _free!(A) = nothing
+_free!(a, b, rest...) = foreach(_free!, (a, b, rest...))
 
 """
     release!(c)
