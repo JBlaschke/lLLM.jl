@@ -1,8 +1,12 @@
 # The `lllm serve` protocol, version 1
 
-lLLM runs as its own process. A client (sLLM's `local` backend is the
-first) starts `lllm serve` and talks to it over the child's standard
-input and output. The model weights, the GPU and the KV caches belong to
+lLLM runs as its own process, and a client (sLLM's `local` backend is
+the first) talks to it in JSON lines. The two are joined in one of two
+ways: the client starts `lllm serve` as a child and uses the child's
+standard input and output, or the user starts `lllm serve --connect` and
+it connects to a socket the client listens on (section 9). The second
+way lets lLLM be stopped, updated and started again while the client
+keeps running. The model weights, the GPU and the KV caches belong to
 the `lllm` process; the conversations belong to the client. This
 document is the contract between the two; `docs/architecture.md`,
 section 17, says how lLLM implements its side.
@@ -14,12 +18,16 @@ child to give its memory back; each side is updated without the other.
 
 ## 1. Transport
 
-- The client writes requests to the child's standard input and reads
-  from its standard output. Each message is one JSON object on one line,
-  UTF-8, ended by `\n`. A line break inside a string is written as the
-  JSON escape.
-- Standard output carries nothing but these lines. Logs, warnings and
-  everything a library prints go to standard error, as free text.
+- The protocol runs on one stream in each direction: the child's
+  standard input and output, or the two directions of a socket (section
+  9). Sections 1 to 6 are the same for both; they say "child" for the
+  `lllm` process either way.
+- The client writes requests and reads the answers. Each message is one
+  JSON object on one line, UTF-8, ended by `\n`. A line break inside a
+  string is written as the JSON escape.
+- The stream to the client carries nothing but these lines. Logs,
+  warnings and everything a library prints go to standard error, as
+  free text.
 - One child serves any number of sessions. Requests may be sent at any
   time; lines that belong to different requests may interleave, and the
   lines of one request keep their order.
@@ -34,16 +42,18 @@ When it can take requests, the child writes
 {"event":"ready","protocol":1,"version":"0.1.0","device":"metal"}
 ```
 
-`device` is `"metal"` or `"cpu"`: where models will be loaded. No model
-is loaded yet; a model is loaded by the first `generate` that names it
-and stays loaded. A client that reads another `protocol` number than it
-knows must stop the child.
+`device` is `"metal"` or `"cpu"`: where models will be loaded. The line
+may carry `"pid"`, the child's process id, for the client's log. A model
+is loaded by the first `generate` that names it and stays loaded. A
+client that reads another `protocol` number than it knows must stop the
+child (over a socket: send `shutdown`, then close).
 
 The child ends, with exit code 0, after a `shutdown` request or when its
 standard input reaches the end. Before it ends it stops every running
 generation (each stream gets its `end` with `"finish":"interrupted"`)
 and frees its GPU memory. A client that needs the child gone sooner may
-kill it: no state is lost that the client needs.
+kill it: no state is lost that the client needs. Over a socket the end
+of the connection does not end the process (section 9).
 
 ## 3. Requests and their answers
 
@@ -238,13 +248,15 @@ a session, the session's cache may be gone (section 5 applies).
 ## 7. The command
 
 ```
-lllm serve [--device auto|metal|cpu] [--memory-gb N] [--max-context N]
-           [--models-dir DIR]
+lllm serve [--connect PATH] [--device auto|metal|cpu] [--memory-gb N]
+           [--max-context N] [--models-dir DIR]
 lllm models [--json] [--models-dir DIR] [--max-context N]
 lllm --version
 ```
 
-- `serve` speaks the protocol above. `--device auto` (the default) takes
+- `serve` speaks the protocol above, on its standard input and output,
+  or with `--connect PATH` on the socket at `PATH` (section 9).
+  `--device auto` (the default) takes
   the GPU when it works and the CPU otherwise; `--memory-gb` (default 8)
   is the budget of section 5; `--max-context` limits prompt plus answer
   below the model's own limit; `--models-dir` is a Hugging Face cache
@@ -280,3 +292,54 @@ Client lines are marked `>`, child lines `<`.
 ```
 
 (The token counts are made up.)
+
+## 9. Connecting to a running client
+
+With `lllm serve --connect PATH` the user (or a process manager) starts
+`lllm`, not the client. The client listens on a Unix domain socket at
+`PATH`; `lllm` connects to it, writes its `ready` line, and from then on
+the connection carries the protocol of sections 1 to 6, the client
+asking and `lllm` answering. Standard input is not read, and standard
+output is not part of the protocol.
+
+What `lllm` does:
+
+- While nobody listens at `PATH` (no such file, or the connection is
+  refused) it tries again every second, and says so once on standard
+  error. It can be started before the client.
+- When the connection ends without a `shutdown` request, it stops every
+  generation, frees the caches of all sessions, keeps its models loaded,
+  and connects again as above. A client that is restarted finds the
+  models still loaded.
+- A `shutdown` request ends the process, as in section 2. So does an
+  interrupt or a termination signal, which the client sees as the end of
+  the connection.
+
+What the client does:
+
+- The socket lies in a directory that only the user can enter (mode
+  0700) and has mode 0600. Nothing else authenticates a connection, so
+  the client never listens for `lllm` on a network address.
+- It accepts connections at any time. A connection counts when its
+  `ready` line has arrived with a protocol number the client knows; one
+  that sends something else, or nothing for 10 s, is sent `shutdown`
+  and closed.
+- The newest connection that counts is the current one: every new
+  request goes to it. The `lllm` that was current before, whether it had
+  connected or was a child the client started, gets no new `generate`;
+  when its unfinished requests have ended the client sends it `shutdown`
+  (and reaps it, if it was a child). So starting a new `lllm` replaces
+  the running one without breaking a stream.
+- When the current connection ends, the unfinished streams on it end
+  with an error, as for a child that died. The client then has no
+  `lllm` until one connects, or it starts a child, as it is configured.
+- A client that stops closes its connections without `shutdown`, so
+  that `lllm` waits for the next client.
+- The caches do not move from one `lllm` to the next: the first turn of
+  a session on a new one runs the whole prompt (section 5).
+
+```
+$ lllm serve --connect ~/.local/state/sllm/local/lllm.sock
+lllm: nobody listens at ~/.local/state/sllm/local/lllm.sock; trying again every second
+lllm: connected
+```

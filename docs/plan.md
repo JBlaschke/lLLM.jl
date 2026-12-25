@@ -307,7 +307,11 @@ process for all sessions, `lllm serve`, and sLLM's `local` backend
 starts it and talks to it over standard input and output, as it does
 with `claude` and `codex` (`docs/protocol.md`). The conversations stay
 in sLLM; the weights, the GPU and the KV caches are lLLM's, so a child
-that was stopped or has died is started again without loss. *Done when*
+that was stopped or has died is started again without loss. The user
+also asked that lLLM can be restarted more often than sLLM: sLLM listens
+on a Unix socket, and an `lllm serve --connect` that the user starts
+connects to it at any time and replaces the one in use (section 9 of the
+protocol). *Done when*
 opencode runs on Qwen3-4B through the compiled `sllm` and a child it
 started, at the speed of section 7 of the measurements. Then the
 extension `ext/lLLMsLLMExt/`, its tests and `test/env_sllm` are removed.
