@@ -558,9 +558,15 @@ struct Model{M, V}
     rope::RopeTable
 end
 
-load_model(dir) -> Model{Matrix{Float32}, Vector{Float32}}
+load_model(dir; device = :cpu) -> Model
 forward!(model, cache, tokens; all_logits = false, trace = nothing)
 ```
+
+`load_model` with `device = :cpu` gives a `Model{Matrix{Float32},
+Vector{Float32}}`. It calls `_load_model(Val(device), dir)`; an
+extension adds the method of its device (`:metal`, section 15). Without
+that extension `:metal` raises `ArgumentError` saying that Metal.jl has
+to be loaded.
 
 `forward!` runs `tokens` (0-based ids) at positions `length(cache)` and
 following, appends their keys and values to the cache, and returns the
@@ -692,15 +698,61 @@ generate(ctx, tokenizer, prompt_tokens;
   needs a prompt that contains the generated tokens, for example a turn
   that follows the end token directly.
 
-## 15. `ext/lLLMMetalExt.jl` (planned)
+## 15. `ext/lLLMMetalExt/` (milestone 2; to be written by its unit)
 
-Methods of the functions of section 11 for `MtlArray`, a
-`to_metal(model)` that moves the weights (`Float16`), and Julia kernels
-where no library call exists (fused normalisation, rotary positions,
-attention over the cache, quantized products). Each is tested against
-the reference.
+Loads with `using Metal, lLLM` (Metal.jl 1.13 or later). What is fixed:
 
-## 16. `ext/lLLMsLLMExt.jl` (planned)
+```julia
+load_model(dir; device = :metal) -> Model      # arrays are MtlArrays
+```
 
-`LocalBackend <: sLLM.AbstractBackend`, registered as `local`. See
-`docs/plan.md`, section 3.
+- The model is a `Model` (section 13) whose arrays live on the GPU, and
+  `forward!`, `KVCache(model; capacity)`, `Context`, `prefill!` and
+  `generate` are the functions of sections 12 to 14, not copies: the
+  extension adds methods of the operations of section 11 (and what else
+  those functions call) for its array types.
+- **Weights are 16-bit on the GPU; everything computed is `Float32`**:
+  hidden states, the cache, the normalisations, the logits. `Float16`
+  hidden states are not allowed, because the sum of squares in
+  `rmsnorm` overflows at 256. A product may accumulate in `Float32` from
+  16-bit weights in a kernel, or go through a library product where that
+  is safe; the unit decides and records what it measured.
+- `forward!` returns the logits as it computes them; `prefill!` and
+  `generate` bring them to the CPU for `sample`.
+- Results are checked against the reference: the same `forward!` on the
+  CPU with the same (rounded) weights.
+
+The unit fills in the rest of this section: the array types, how
+weights get to the GPU (converted, or the mapped file as it is), which
+kernels exist and why, and the measured speeds.
+
+## 16. `ext/lLLMsLLMExt/` (milestone 3; to be written by its unit)
+
+Loads with `using sLLM, lLLM`. What is fixed:
+
+- `LocalBackend <: sLLM.AbstractBackend` with `backend_name` `"local"`,
+  registered in sLLM when the extension loads, built from
+  `[backends.local]`. Options: `device` (`"auto"`, `"metal"`, `"cpu"`;
+  auto is Metal when its extension is loaded and the GPU works),
+  `models_dir` (a Hugging Face cache directory; default
+  `hf_cache_dir()`), `memory_gb` (budget for the caches of idle
+  sessions), `max_context` (tokens; a longer prompt is an error of the
+  request, not a truncation).
+- A session keeps the conversation as `ChatMessage`s and a `Context`.
+  Every `send!` renders the whole conversation (`render_prompt`),
+  encodes it, and calls `generate`, which reuses the common prefix. So a
+  session whose `Context` was dropped to save memory only costs a
+  prefill.
+- One generation runs at a time per backend (a lock), which also
+  covers the tokenizer's word cache. Models load on the first `send!`
+  and are shared by the sessions that use them.
+- Events come from `StreamParser` and follow sLLM's ordering rules
+  (`sLLM.jl/docs/architecture.md`, sections 4 and 5). `Usage` is exact:
+  `cache_read_tokens` are the prompt tokens that were in the cache.
+- `stop` and `max_output_tokens` are enforced exactly; `temperature`,
+  `top_p` and `seed` are used when the request has them, else the
+  model's own defaults (`config.sampling`). `tool_choice` other than
+  auto and `response_schema` are best effort until milestone 5.
+
+The unit fills in the rest: the types, the mapping of `effort`, errors,
+the memory budget, and the changes made in sLLM.

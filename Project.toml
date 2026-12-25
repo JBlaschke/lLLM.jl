@@ -14,9 +14,11 @@ Unicode = "4ec0a83e-493e-50e2-b9ac-8f72acf5a8f5"
 
 [weakdeps]
 Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
+sLLM = "749e68c8-1917-4b88-bb61-722b05a7370b"
 
 [extensions]
 lLLMMetalExt = "Metal"
+lLLMsLLMExt = "sLLM"
 
 [compat]
 Downloads = "1"
@@ -28,6 +30,7 @@ Random = "1"
 SHA = "0.7, 1"
 Unicode = "1"
 julia = "1.11"
+sLLM = "0.1"
 
 [extras]
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"

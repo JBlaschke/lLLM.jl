@@ -224,11 +224,104 @@ Acceptance:
 - `julia --project=. bench/chat.jl "question"` prints an answer from
   Qwen3-0.6B with timings.
 
-## Wave 3 (after milestone 1 is complete and the probes are read)
+## Wave 3 (parallel; milestone 1 is complete and the probes are read)
 
-- Unit `metal`: `ext/lLLMMetalExt.jl`, milestone 2.
-- Unit `backend`: `ext/lLLMsLLMExt.jl` and the changes in sLLM,
-  milestone 3.
+The two units own different files and do not need each other: the
+backend works on the CPU model until the Metal extension is merged.
+The shared files were prepared for both: `Project.toml` (weak
+dependencies `Metal` and `sLLM`), empty extension modules in `ext/`,
+`load_model(dir; device)` with its seam `_load_model(Val(device), dir)`,
+and `test/runtests.jl` (files with `metal` in the name run only with
+`LLLM_METAL=1`, files with `sllm` only with `LLLM_SLLM=1`).
 
-These are specified when wave 2 is merged, because they depend on the
-results of the probes.
+### Unit `metal`: the model on the GPU (milestone 2)
+
+Owns: `ext/lLLMMetalExt/`, `test/test_metal_*.jl`,
+`test/live_metal_*.jl`, `bench/decode.jl`, `bench/chat.jl` (a
+`--device` option), section 15 of `docs/architecture.md`, a section of
+`docs/measurements.md`. It may make the smallest changes that GPU arrays
+need in `src/ops/reference.jl`, `src/cache.jl`, `src/model.jl` and
+`src/generate.jl` (for example where a signature names `Array`, where
+the cache takes its element type from the embedding, where logits go to
+`sample`), with sections 11 to 14 kept true and every existing test
+passing.
+
+Runs in the `bench` environment (Metal.jl 1.13):
+`LLLM_METAL=1 julia --project=bench test/runtests.jl metal`.
+
+Acceptance:
+
+- each operation on the GPU against the reference operation on random
+  input, including `attention` with a cache longer than the queries and
+  `rope!` at a non-zero position;
+- tiny model: logits of the GPU model within 1e-3 of the reference
+  model with the same weights (rounded to 16 bits if the GPU holds them
+  so), for one call, token by token and uneven chunks; `truncate!` and
+  continuing; `reserve!` growth;
+- `generate` on the GPU model: the offline generation tests that do not
+  depend on the device pass with it (greedy tokens equal the CPU's on
+  the tiny model; stop strings; a seeded sampled run repeats);
+- live, Qwen3-0.6B: logits within 2e-2 of the recorded `transformers`
+  values with the same 5 largest tokens at every position where the
+  recorded gap between neighbours exceeds the tolerance; greedy
+  generation equals the 48 recorded tokens for both prompts (if a token
+  differs, show the two logits at that position: a near tie is
+  acceptable and is reported, anything else is a bug);
+- speed, Qwen3-0.6B, measured through `generate` (greedy, 256 tokens
+  after a prompt of about 200) with `bench/decode.jl`: **decode at 100
+  tokens per second or more**; prefill tokens per second for a prompt
+  of 2000 tokens; load time; memory of the process. Each number with
+  the load of the machine at the time (`uptime`), because other work
+  runs on it;
+- Qwen3-4B (in the cache if the download has finished: check
+  `model_dir("Qwen/Qwen3-4B")`; do not download it yourself): loads,
+  answers a question sensibly through `bench/chat.jl --device metal`,
+  **decodes at 23 tokens per second or more**; report prefill and
+  memory. If the model is not there, say so and stop at 0.6B;
+- a table in `docs/measurements.md` of where the time of one decode
+  step goes (products, normalisations, attention, the copy of the
+  logits, sampling), and what was tried.
+
+### Unit `backend`: the sLLM provider (milestone 3)
+
+Owns: `ext/lLLMsLLMExt/`, `test/test_sllm_*.jl`, `test/live_sllm_*.jl`,
+`test/env_sllm/setup.jl`, section 16 of `docs/architecture.md`, and the
+changes in sLLM, which are made in a worktree of that repository on a
+branch of its own (never in the user's checkout, never pushed).
+
+`test/env_sllm/setup.jl <path to sLLM.jl> [--metal]` makes the
+environment `test/env_sllm` (its `Project.toml` is not committed) with
+lLLM and sLLM as development packages, and Metal on request. Tests:
+`LLLM_SLLM=1 julia --project=test/env_sllm test/runtests.jl sllm`.
+
+Changes in sLLM (each with tests and its `docs/architecture.md`):
+
+1. a backend without a command line program does not need `command`;
+2. `TurnOptions` gains `temperature`, `top_p` and `seed`, read from the
+   requests of the APIs that have them; the existing backends go on
+   ignoring them;
+3. a documented way to register a backend from outside
+   (`register_backend!` or the `BACKEND_CONSTRUCTORS` dictionary).
+
+Acceptance:
+
+- offline (tiny model, tiny tokenizer, CPU): the session rules of
+  sLLM's architecture sections 4 and 5 hold: event order; text,
+  reasoning and tool-call events from a scripted model; `:tool_use`
+  then `send!` with tool results; statuses; `interrupt!` during a
+  stream; `close` during a stream; `send!` in a wrong status; history
+  seeding; `stop`, `max_output_tokens`; exact `Usage` with
+  `cache_read_tokens` on the second turn; a prompt longer than
+  `max_context`; an unknown model; the memory budget drops the context
+  of an idle session and the session still answers; two sessions used
+  alternately from two tasks do not corrupt each other;
+- sLLM's own mock conformance tests, where they apply to any backend,
+  run against `LocalBackend`;
+- through sLLM's `Engine` and its HTTP server with a configuration file
+  that has `[backends.local]`: an OpenAI chat completion, streamed and
+  not, and an Anthropic message, answered by the tiny model;
+- live (Qwen3-0.6B, CPU): `sllm ask`-equivalent through the engine
+  answers a question; a request with one tool gets a tool call with
+  valid JSON arguments, and the following request with the tool result
+  gets an answer that uses it; `cache_read_tokens` is reported;
+- sLLM's whole unit suite passes with the changes.

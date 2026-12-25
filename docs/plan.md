@@ -80,7 +80,11 @@ bfloat16 one, without a converted copy on disk or in memory.
 - Small matrices, the vocabulary projection, batches above one.
 - A weights file that is not yet in the page cache, and behaviour when
   memory is short.
-- Metal.jl inside the compiled `sllm` executable (PackageCompiler).
+- Metal.jl inside `sllm` itself. A stand-in application built with
+  PackageCompiler and the settings of `sllm` works, also moved and
+  without `~/.julia` (`docs/measurements.md`, section 4): same product
+  rate, start in 0.35 s, about 0.5 GB larger. The Comonicon build of
+  `sllm` with lLLM in it has not been made.
 
 ### What exists already
 
@@ -241,10 +245,17 @@ stays under about 25 tok/s equivalent for 8B, the larger models are not
 worth doing in pure Julia; continue with 16-bit models up to 4B or 8B
 only, or take a fallback (section 6).
 
-**1. Correct on the CPU.** Safetensors, tokenizer, Qwen3-0.6B forward
+**1. Correct on the CPU (done).** Safetensors, tokenizer, Qwen3-0.6B forward
 pass in the reference operations, a cache, greedy generation. *Done
 when* logits match `transformers` to about 1e-4 and the tokenizer
-matches on a test corpus.
+matches on a test corpus. *Result:* the logits of Qwen3-0.6B are within
+4.8e-4 of `transformers` on three prompts (247 positions) with the same
+20 largest tokens in the same order; greedy generation of 48 tokens
+equals `transformers` token for token on two prompts; the tokenizer
+matches on every recorded case but three, which are characters that the
+two regex libraries classify differently (U+180E, two letters of
+Unicode 16). On the CPU the reference decodes at about 20 tokens per
+second on a quiet machine.
 
 **2. On the GPU.** The same in `Float16` on Metal with library products
 first, then fused kernels. *Done when* Qwen3-0.6B and Qwen3-4B decode at

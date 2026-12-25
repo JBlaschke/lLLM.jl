@@ -61,17 +61,32 @@ function _weight(w, name, dims...)
 end
 
 """
-    load_model(dir) -> Model{Matrix{Float32}, Vector{Float32}}
+    load_model(dir; device = :cpu) -> Model
 
-Load a model from a directory (or a name `model_dir` finds) as `Float32`
-arrays. Tied embeddings are not read twice: `head === embed`.
+Load a model from a directory (or a name `model_dir` finds). On `:cpu`
+the weights are `Float32` arrays, a `Model{Matrix{Float32},
+Vector{Float32}}`; `:metal` puts them on the GPU and needs Metal.jl to
+be loaded (`using Metal`). Tied embeddings are not read twice:
+`head === embed`.
 """
-function load_model(dir::AbstractString)
+function load_model(dir::AbstractString; device::Symbol = :cpu)
     if !isdir(dir)
         found = model_dir(dir)
         found === nothing && throw(ArgumentError("no model $dir"))
         dir = found
     end
+    return _load_model(Val(device), dir)
+end
+
+# An extension adds the method for its device.
+function _load_model(::Val{D}, dir) where {D}
+    D == :metal && throw(ArgumentError(
+        "device :metal needs Metal.jl: run `using Metal` first"
+    ))
+    throw(ArgumentError("unknown device :$D; use :cpu or :metal"))
+end
+
+function _load_model(::Val{:cpu}, dir)
     cfg = load_config(dir)
     cfg.family == :qwen3 || throw(ArgumentError("unsupported family"))
     cfg.head_dim % 2 == 0 || throw(ArgumentError("head_dim must be even"))
