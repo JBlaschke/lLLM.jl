@@ -6,13 +6,11 @@ import JSON
 
 const TINY_DIR = joinpath(FIXTURES, "tiny-tokenizer")
 
-# FormatError exists only once the safetensors unit is merged.
 function throws_format_error(f)
     try
         f()
     catch err
-        return err isa ArgumentError ||
-            (isdefined(lLLM, :FormatError) && err isa lLLM.FormatError)
+        return err isa lLLM.FormatError
     end
     return false
 end

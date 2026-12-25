@@ -5,14 +5,7 @@ export Tokenizer, Detokenizer
 export load_tokenizer, encode, decode, token_id, token_bytes, is_special
 export vocab_size, flush!
 
-# FormatError lives in safetensors.jl, which another unit writes; until the
-# two are merged it may not exist, and the tests accept either type.
-function _tokenizer_format_error(msg)
-    if isdefined(@__MODULE__, :FormatError)
-        throw(getfield(@__MODULE__, :FormatError)(msg))
-    end
-    throw(ArgumentError(msg))
-end
+_tokenizer_format_error(msg) = throw(FormatError(msg))
 
 struct AddedToken
     id::Int32
