@@ -803,33 +803,101 @@ weights, no fused kernels beyond the above, and the prefill attention
 reads every key once per query, from memory that the other queries of
 its threadgroup do not share (`docs/measurements.md`, section 5).
 
-## 16. `ext/lLLMsLLMExt/` (milestone 3; to be written by its unit)
+## 16. `ext/lLLMsLLMExt/` (milestone 3)
 
-Loads with `using sLLM, lLLM`. What is fixed:
+Loads with `using sLLM, lLLM`. Files: `lLLMsLLMExt.jl` (module,
+`__init__`), `backend.jl` (options, models, discovery, `check`,
+`shutdown!`), `session.jl` (sessions, event mapping, generation, memory).
 
-- `LocalBackend <: sLLM.AbstractBackend` with `backend_name` `"local"`,
-  registered in sLLM when the extension loads, built from
-  `[backends.local]`. Options: `device` (`"auto"`, `"metal"`, `"cpu"`;
-  auto is Metal when its extension is loaded and the GPU works),
-  `models_dir` (a Hugging Face cache directory; default
-  `hf_cache_dir()`), `memory_gb` (budget for the caches of idle
-  sessions), `max_context` (tokens; a longer prompt is an error of the
-  request, not a truncation).
-- A session keeps the conversation as `ChatMessage`s and a `Context`.
-  Every `send!` renders the whole conversation (`render_prompt`),
-  encodes it, and calls `generate`, which reuses the common prefix. So a
-  session whose `Context` was dropped to save memory only costs a
-  prefill.
-- One generation runs at a time per backend (a lock), which also
-  covers the tokenizer's word cache. Models load on the first `send!`
-  and are shared by the sessions that use them.
-- Events come from `StreamParser` and follow sLLM's ordering rules
-  (`sLLM.jl/docs/architecture.md`, sections 4 and 5). `Usage` is exact:
-  `cache_read_tokens` are the prompt tokens that were in the cache.
-- `stop` and `max_output_tokens` are enforced exactly; `temperature`,
-  `top_p` and `seed` are used when the request has them, else the
-  model's own defaults (`config.sampling`). `tool_choice` other than
-  auto and `response_schema` are best effort until milestone 5.
+**Backend.** `LocalBackend <: sLLM.AbstractBackend`, `backend_name`
+`"local"`. `__init__` calls `sLLM.register_backend!("local",
+LocalBackend)`, so `Engine` builds it from `[backends.local]` without a
+`command` (`needs_command = false`). Options (an unknown or ill-typed one
+is an `ArgumentError`):
 
-The unit fills in the rest: the types, the mapping of `effort`, errors,
-the memory budget, and the changes made in sLLM.
+- `device`: `"auto"` (Metal when `lLLMMetalExt` is loaded; if the GPU
+  fails to load the model, a warning and the CPU), `"metal"`, `"cpu"`.
+- `models_dir`: a Hugging Face cache directory; default `hf_cache_dir()`.
+- `memory_gb` (default 8): budget for the KV caches of all sessions, not
+  for the weights.
+- `max_context`: tokens for prompt plus reply, below the model's own
+  `max_positions`.
+
+The keyword constructor also takes `loader(native, device) ->
+(model, tokenizer)`, which replaces loading from disk. Tests use it to
+serve stand-in models; `Engine` users do not.
+
+**Models.** A model entry's `model` is `org/name` (found in the cache) or
+a directory path. `list_models` gives `local/<org>/<name>` for each model
+`lLLM` finds, with `context_window` from its config (capped by
+`max_context`) and all of `sLLM.EFFORTS`. With `models_dir` set the
+backend scans that directory itself (`lLLM.list_models` has no cache
+argument; it uses the private `lLLM._usable`). Models load on the first
+`send!`, once per name, and are shared by all sessions.
+`check` reports `available`, version `"lLLM x.y.z"`, `logged_in =
+nothing` and a message with device, model count and budget.
+
+**Sessions.** `SessionSpec.system` and `history` become `ChatMessage`s;
+`tools` become `lLLM.Tool`s (missing schema: an empty object schema).
+Every `send!` renders the whole conversation with `render_prompt`,
+encodes it, and calls `generate`, which reuses the common prefix of the
+`Context`. Input is text and tool results (`:tool` messages; an error
+result reads `Error: <text>`); an image, agent mode or other parts are
+`:invalid_request`. `send!` checks its input as sLLM's session rules
+say: results for exactly the pending calls, nothing else, in
+`:awaiting_tools`; none in `:idle`.
+
+- `effort` decides thinking: `:minimal` turns it off (`thinking = false`
+  in `render_prompt`), any other effort turns it on. Without an effort
+  the model option `thinking` (default `true`) decides.
+- `tool_choice.mode == :none` withholds the tools from the prompt. Other
+  modes and `response_schema` are best effort (not enforced) until
+  milestone 5.
+- `stop` and `max_output_tokens` are exact. The reply is also limited by
+  the room left in the context (`:max_tokens`). A prompt longer than the
+  limit is `:invalid_request` (a `StreamError`, status `:closed`); the
+  message names the numbers, not the text.
+- `temperature`, `top_p`, `seed` come from the request, else from
+  `config.sampling`; `top_k` and `min_p` are the model's. Greedy without
+  a temperature unless the model says otherwise. A seed makes a run
+  repeatable.
+
+**Events.** `StreamParser` events map as: text -> `TextDelta`,
+reasoning -> `ReasoningDelta` and one `ReasoningEnd("")` when the block
+ends, a tool call -> `ToolCallStart` (id `sLLM.new_id("call_")`; the
+model gives none), one `ToolCallDelta` with the whole arguments,
+`ToolCallEnd`. `MessageEnd` has `:tool_use` if there were calls,
+`:max_tokens` for `:length`, `:stop_sequence`, else `:end_turn`.
+`Usage`: `output_tokens` the generated tokens (end token excluded),
+`cache_read_tokens` the prompt tokens already cached, `input_tokens` the
+rest; `reasoning_tokens` is 0 (not separated). The assistant message
+that the client saw joins the conversation, also after an interrupt.
+
+**Concurrency.** One generation or load at a time per backend (`gen_lock`,
+which also covers the tokenizer's word cache); other sessions wait, and
+a wait is interruptible. `interrupt!` and `close` set a flag that
+`should_stop` reads; interrupt ends with `MessageEnd(:interrupted,
+Usage())` and status `:idle`; `close` ends an open stream with a
+`StreamError` and leaves status `:closed`. Status is final before the
+stream's channel closes. A consumer that closes the channel stops the
+turn. `shutdown!` closes all sessions, drops the models, and later
+`open_session` is `:backend_unavailable`.
+
+**Memory.** After each turn, if the caches of all sessions exceed
+`memory_gb`, the least recently used sessions that are not running lose
+their `Context` (idle and waiting alike); the next turn prefills the
+conversation again (`cache_read_tokens == 0`). A running session keeps
+its cache, so one session may exceed the budget.
+
+**Errors.** `SLLMError`s pass through; any other failure of loading or
+generating is `:backend_error` with the text in `detail`, status
+`:closed`. An unknown model is `:not_found`.
+
+**Core issues found.** None that needed a workaround beyond the private
+`lLLM._usable` above.
+
+Tests: `test/test_sllm_backend.jl` and `test_sllm_engine.jl` (stand-in
+models, `test/env_sllm/helpers.jl`), `test/live_sllm_local.jl`
+(Qwen3-0.6B). Environment: `julia test/env_sllm/setup.jl <path to
+sLLM.jl>`, then `LLLM_SLLM=1 julia --project=test/env_sllm
+test/runtests.jl sllm`.
