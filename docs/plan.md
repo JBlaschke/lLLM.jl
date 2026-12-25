@@ -1,0 +1,298 @@
+# lLLM.jl: plan
+
+lLLM runs open-weight LLMs on an Apple silicon Mac, in Julia, on the GPU
+through Metal.jl, with no container, no Python and no C++ at run time. It
+is a library first, and it plugs into sLLM.jl as a third backend next to
+`claude` and `codex`, so that `sllm serve` offers local models through
+the same OpenAI and Anthropic endpoints.
+
+Status: milestones 0 and 1 are in progress. Section 1 is measured;
+everything after it is the plan. The contracts between files are in
+`docs/architecture.md`, the work units in `docs/implementation.md`.
+
+## 1. Is Julia possible? Yes
+
+### What was measured
+
+On this machine (M4 Max, 32 GPU cores, 36 GB, macOS 26.7.3, Julia 1.13.4,
+Metal.jl 1.13.0), with `bench/feasibility_probe.jl`, best of 10 runs,
+other applications running:
+
+| Probe | Result |
+|---|---|
+| Matrix-vector product, `Float16`, 16384x4096, 8 matrices (1 GB) | 372 GB/s of weights |
+| The same, `Float32` (1 GB) | 374 GB/s |
+| The same with a 25-line kernel written in Julia (`@metal`) | 294 GB/s `Float16`, 287 GB/s `Float32` |
+| Matrix-matrix product, 16384x4096 times 4096x512 | 12.0 TFLOP/s `Float16`, 11.1 TFLOP/s `Float32` |
+| 1000 small broadcasts, one synchronize | 3.1 us per launch |
+| 500 small matrix-vector products, one synchronize | 6.7 us per launch |
+
+Generating one token reads every weight once, so the first row bounds the
+decode rate: weights in GB divided into 372 GB/s. Processing a prompt
+costs about 2 FLOP per weight per token, so the fourth row bounds prefill.
+
+| Model, weights | Decode bound | Prefill bound |
+|---|---|---|
+| 0.6B, 16-bit, 1.2 GB | 310 tok/s (launch overhead will bind first) | about 10,000 tok/s |
+| 4B, 16-bit, 8 GB | 46 tok/s | about 1,500 tok/s |
+| 8B, 16-bit, 16 GB | 23 tok/s | about 750 tok/s |
+
+These are ceilings for the matrix products alone. A real engine reaches a
+fraction of them: TileInfer.jl (below) reports 73 % to 88 % of the same
+kind of bound on an NVIDIA card after its kernels were fused.
+
+### What this shows
+
+- The library products are fast enough: the memory rate is close to what
+  the hardware has, and a launch costs microseconds, so a decode step of
+  a few hundred kernels spends about 1 to 3 ms on launches.
+- A kernel written in plain Julia reaches 79 % of the library's rate
+  without tuning. That matters because quantized weights, fused
+  normalisation and attention over a cache have no library call: they
+  must be Julia kernels.
+- Metal.jl must be 1.13. The default environment of this machine resolves
+  Metal.jl 1.9.3, and the same probes there gave 70 GB/s and 1.1 TFLOP/s:
+  5 and 11 times slower, and slower than the CPU (167 GB/s with OpenBLAS,
+  10 threads). This is also why Jjama3.jl's README says sampling is
+  slower with Metal than on the CPU.
+
+### What was not measured
+
+- A kernel that multiplies 4-bit weights. Whether it keeps most of the
+  byte rate decides whether 8B to 32B models are pleasant on 36 GB. This
+  is the first gate (milestone 0).
+- Attention over a growing cache, and a whole decode step.
+- Mapping a weights file and handing it to the GPU without a copy
+  (`unsafe_wrap(MtlArray, ...)` on memory from `Mmap`).
+- Metal.jl inside the compiled `sllm` executable (PackageCompiler).
+
+### What exists already
+
+Read from the projects' own pages on 25 December 2026; none was run.
+
+| Project | What it is | Use for lLLM |
+|---|---|---|
+| Metal.jl 1.13 | GPU arrays and kernels; own matrix kernels, Metal 4 tensor operations, `MPS.topk`, a FlashAttention example | the one heavy dependency |
+| TileInfer.jl | "a single-GPU LLM inference engine in Julia", with paged cache, continuous batching, prefix cache, speculative decoding, OpenAI server; NVIDIA only (cuTile.jl); MIT | the closest blueprint; its documentation maps its layers to vLLM's |
+| HuggingFaceTransformers.jl | Flux layers for many architectures, safetensors and GGUF, tokenizers, chat templates, Metal; unregistered, one author | reference for formats and parity tests; possible dependency (decision 1) |
+| Jjama3.jl | Llama 3 and Qwen 2.5 in Flux; tokenizer through Python | reference only |
+| LlamaCpp.jl | Julia interface to llama.cpp | the fallback that is not pure Julia |
+| mlx-c (LayaMLX is a Julia precedent) | Apple's MLX through its C API | second fallback |
+
+So nobody has the Metal counterpart of TileInfer.jl, and the pieces it
+needs are there.
+
+## 2. Scope
+
+In scope, in this order: decoder-only text models of the Llama family
+(RMSNorm, rotary positions, grouped-query attention, SwiGLU), starting
+with Qwen3; weights from Hugging Face safetensors, then quantized; chat
+with tools; streaming; one Mac, one GPU.
+
+Out of scope until the rest works: training and gradients, images and
+audio, mixture-of-experts models, several machines, Linux or NVIDIA
+(the CPU reference path runs anywhere, slowly).
+
+What "like vLLM" means here: sLLM already is the API server, so lLLM is
+the engine under it. From vLLM it takes the cache of keys and values
+shared between requests, continuous batching, prefix caching and
+constrained output, in milestones 5 and 6, after one request at a time
+works well.
+
+## 3. Design
+
+```
+lLLM.jl/
+    src/
+        lLLM.jl             module root: includes only
+        safetensors.jl      reader and writer (header JSON + mapped tensors)
+        store.jl            model directories (Hugging Face cache), download
+        config.jl           config.json -> ModelConfig
+        tokenizer.jl        byte-level BPE from tokenizer.json;
+                            incremental, UTF-8-safe detokenizer
+        chat.jl             chat messages, tool calls, tools
+        templates.jl        chat formats per family
+        parser.jl           generated text -> text, reasoning, tool calls
+        ops/reference.jl    every operation on Array, Float32: the truth
+        cache.jl            key/value cache
+        model.jl            weights and layers as plain structs
+        sampling.jl         temperature, top-k, top-p, min-p, seed
+        generate.jl         a conversation's context; generation, stop
+        constrain.jl        JSON schema -> token masks (milestone 5)
+        engine.jl           one GPU task, queue, batching (milestone 6)
+        quantize.jl         4-bit and 8-bit weights (milestone 4)
+    ext/
+        lLLMMetalExt.jl     the operations on MtlArray: library products
+                            and Julia kernels (fused norm, rotary
+                            positions, attention over the cache,
+                            quantized products)
+        lLLMsLLMExt.jl      the sLLM backend
+    test/  bench/  docs/
+```
+
+Principles:
+
+- **Two implementations of every operation**, as in TileInfer.jl: a
+  reference on `Array` in `Float32`, simple enough to check by reading,
+  and the Metal one, tested against it. The reference is also what runs
+  in CI and on a machine without a GPU.
+- **Parity before speed.** The reference is checked against logits
+  recorded once from Python `transformers` (fixtures made by hand with
+  `uv run`; Python is never needed to run or test lLLM).
+- **Few dependencies.** JSON, and `Mmap`, `Downloads`, `SHA` from the
+  standard library. Metal.jl is a weak dependency: the GPU operations
+  are a package extension that loads with `using Metal`, so the core
+  loads and is tested on any machine. Safetensors is an 8-byte length, a JSON
+  header and raw tensors, about a hundred lines. No Flux: nothing here
+  differentiates.
+- **Chat templates are written in Julia per model family**, each tested
+  against the output of the model's own Jinja template. A Jinja
+  interpreter is a large dependency for four or five formats.
+- **Same code style and rules as sLLM** (`AGENTS.md`, offline unit suite,
+  live tests behind an environment variable).
+
+### The sLLM backend
+
+`ext/lLLMsLLMExt.jl` loads when both packages are loaded. It defines
+`LocalBackend <: sLLM.AbstractBackend`, and registers it under the name
+`local` in `sLLM.BACKEND_CONSTRUCTORS`, which is already an open `Dict`.
+lLLM itself does not depend on sLLM.
+
+| sLLM | lLLM |
+|---|---|
+| `open_session(b, spec)` | a token list and a cache; cheap, the model loads on the first `send!` |
+| `spec.history` | rendered with the chat template: native history, no transcript text |
+| `spec.tools`, `spec.system` | rendered by the template into the prompt |
+| `spec.effort` | thinking on or off (and a budget) for models that have it |
+| `send!` in `:idle` / `:awaiting_tools` | append the new turn's tokens to the cache, generate |
+| `TextDelta`, `ReasoningDelta`, `ToolCall*` | from the stream parser (`<think>`, `<tool_call>`) |
+| `MessageEnd(:tool_use)` | the parser saw calls; status `:awaiting_tools` |
+| `Usage` | exact; `cache_read_tokens` are the tokens already in the cache |
+| `interrupt!`, `close` | checked between tokens; frees the cache |
+| `check(b)` | `Metal.functional()`, Metal.jl version, memory; `logged_in = nothing` |
+| `list_models(b)` | the models in the store, as `local/<name>` |
+
+sLLM's suspended sessions fit a local model well: a session that waits
+for tool results keeps its cache, so the next request of an agent loop
+only processes the new tool results. That is the prefix cache of other
+engines, per conversation, for nothing.
+
+Unlike the CLIs, this backend can enforce the turn options: `stop` and
+`max_output_tokens` exactly, `tool_choice` and `response_schema` through
+constrained decoding (milestone 5).
+
+Changes sLLM needs (small; each with tests and `architecture.md`):
+
+1. `_parse_backends` requires `command` for every enabled backend but
+   `mock`. A backend without a CLI must be exempt.
+2. Sampling settings never reach a backend (`turn_options` drops
+   `temperature`; `top_p` and `seed` are not parsed). `TurnOptions` gains
+   them; the CLI backends go on ignoring them.
+3. Say in `architecture.md` that `BACKEND_CONSTRUCTORS` is the extension
+   point (or add a `register_backend!`).
+4. `app/Project.toml` gains lLLM so that the compiled `sllm` has the
+   backend, if milestone 0 shows that Metal.jl works there (decision 4).
+5. Each session holds a cache of up to several GB, and `sessions.max_live`
+   is 16. The backend keeps its own memory budget: beyond it, the least
+   recently used idle session loses its cache but keeps its tokens, and
+   recomputes when it is used again. No change in sLLM, but its
+   documentation should say so.
+
+Configuration, as it would look:
+
+```toml
+[backends.local]
+enabled      = true
+models_dir   = "~/.cache/lllm"     # or the Hugging Face cache
+memory_gb    = 24                  # weights + caches
+max_context  = 32768
+
+[[models]]
+id      = "qwen-local"
+backend = "local"
+model   = "Qwen/Qwen3-8B"
+context_window = 32768
+```
+
+## 4. Milestones
+
+Each ends with something that runs and a number that is recorded.
+
+**0. Probes (days).** A 4-bit matrix-vector kernel in Julia, measured in
+tokens per second for an 8B model; zero-copy mapping of a weights file;
+Metal.jl in a PackageCompiler application. *Gate:* if the 4-bit kernel
+stays under about 25 tok/s equivalent for 8B, the larger models are not
+worth doing in pure Julia; continue with 16-bit models up to 4B or 8B
+only, or take a fallback (section 6).
+
+**1. Correct on the CPU.** Safetensors, tokenizer, Qwen3-0.6B forward
+pass in the reference operations, a cache, greedy generation. *Done
+when* logits match `transformers` to about 1e-4 and the tokenizer
+matches on a test corpus.
+
+**2. On the GPU.** The same in `Float16` on Metal with library products
+first, then fused kernels. *Done when* Qwen3-0.6B and Qwen3-4B decode at
+half their bound or better (0.6B: 100 tok/s; 4B: 23 tok/s) and results
+match the reference.
+
+**3. An sLLM provider.** The extension, the chat template, the stream
+parser for tool calls and reasoning, stop conditions, usage, the three
+sLLM changes. *Done when* `sllm ask local/...` answers and one opencode
+run with a tool call completes on a 4B model.
+
+**4. Quantized weights.** 8-bit and 4-bit, quantized by lLLM from
+safetensors and stored, or read from GGUF or MLX files (decision 3).
+*Done when* an 8B model at 4 bits decodes at 40 tok/s or better and a
+14B model fits.
+
+**5. Constrained output.** JSON schema to token masks; `tool_choice` and
+`response_schema` enforced; tool-call arguments always valid JSON.
+
+**6. Serving.** Several sessions generating at once (continuous
+batching), a prefix cache across sessions (the system prompt and tools of
+an agent are the same in every conversation), the memory budget.
+Optionally speculative decoding.
+
+**7. Packaging.** In the `sllm` executable, `sllm doctor`, documentation,
+live tests.
+
+Milestone 3 comes before 4 so that the whole path, from opencode to the
+GPU, exists early with a small model, and later work is measured in use.
+
+## 5. Risks
+
+| Risk | Consequence | Answer |
+|---|---|---|
+| 4-bit kernel is slow | models above 8B impractical | milestone 0 gate; Metal 4 tensor operations take `Int8` inputs, so 8-bit has a library path |
+| Prefill of an agent's first request | opencode sends 10,000 to 20,000 tokens of system prompt and tools; at the bound an 8B model needs 15 to 25 s for the first answer | prefix cache across sessions (milestone 6); possibly kept on disk |
+| Disk space | this machine has 8.6 GB free: Qwen3-4B at 16 bits (8 GB) does not fit | free space before milestone 2; small models until then |
+| Memory | 36 GB shared with everything else; weights + caches must stay well below it | the backend's budget; one model loaded at a time at first |
+| Quality of small models | a 4B or 8B model calls tools far less reliably than Claude or GPT | constrained output; state it in the documentation; this is not a replacement for the subscription backends |
+| Metal.jl in a compiled app | the backend only under `julia --project` | milestone 0 probe; otherwise `sllm` without it, and a documented way to run from Julia |
+| First-use latency | Julia compiles kernels in each new process: seconds before the first token | a precompile workload; measure in milestone 2 |
+| Model formats move | new models need new templates and layers | one architecture family; each model added with a parity test |
+
+## 6. If pure Julia is not enough
+
+The backend interface, tokenizer, templates, parser, constrained output
+and scheduler do not depend on who multiplies the matrices. Only
+`ops/` and `cache.jl` would be replaced: by llama.cpp through
+LlamaCpp.jl (a binary that Julia's package manager installs; no
+container), or by MLX through mlx-c. So the pure-Julia attempt costs
+little if it has to be abandoned at the gate.
+
+## 7. Decisions needed
+
+1. **Own engine, or build on HuggingFaceTransformers.jl?** Proposed: own
+   engine, small and without Flux, using that package and TileInfer.jl
+   as references. The alternative is faster to a first token and has
+   more models, but puts a one-author, unregistered package and Flux
+   under everything.
+2. **Backend name.** Proposed `local`, model ids `local/<name>`.
+3. **Quantized format.** Quantize in lLLM from safetensors (simplest,
+   but downloads the full 16-bit file), or read existing 4-bit files
+   (GGUF has the widest choice and small downloads, and a more involved
+   format). Proposed: decide after milestone 0, with the disk in mind.
+4. **In the `sllm` executable, or only as a Julia package?**
+5. **First target models.** Proposed Qwen3 (0.6B to develop, 4B and 8B
+   to use). Any model you already have in mind changes milestone 1.

@@ -1,0 +1,16 @@
+# Environments are resolved locally, never committed.
+Manifest.toml
+Manifest-v*.toml
+
+# Coverage output
+*.cov
+lcov.info
+coverage/
+
+# Fixture debugging output and Python residue
+test/fixtures/debug/
+__pycache__/
+*.pyc
+.venv/
+
+.DS_Store

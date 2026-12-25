@@ -1,0 +1,234 @@
+# lLLM.jl: work units
+
+How the plan (`docs/plan.md`) is cut into pieces that can be written
+independently, each by one agent in its own git worktree and branch.
+The contracts between the pieces are in `docs/architecture.md`.
+
+## Rules for every unit
+
+- Work only in your worktree, on your branch. Change only the files
+  your unit owns, plus your unit's sections of `docs/architecture.md`
+  when the contract has to change (say so in your report). Never edit
+  `Project.toml`, `src/lLLM.jl`, `test/runtests.jl` or `AGENTS.md`; if
+  you need a change there, report it.
+- First run `julia --project=. -e 'using Pkg; Pkg.instantiate()'`.
+- Follow `AGENTS.md` (code style, offline unit suite) and the
+  conventions of `docs/architecture.md`, section 1.
+- Tests: `test/test_<unit file>.jl` for the offline suite,
+  `test/live_<name>.jl` for tests that need the real model. Run yours
+  with `julia --project=. test/runtests.jl <substring>` (prefix
+  `LLLM_LIVE=1` for the live ones). A unit is done when its acceptance
+  list passes and the whole offline suite passes.
+- Fixtures come from the Python originals through a script you write as
+  `test/fixtures/make_<name>.py` with inline `uv` metadata
+  (`# /// script`, pinned versions) and run with `uv run`. Commit the
+  script and its output when the output is small (under about 300 kB
+  per file); otherwise have the script write to `test/fixtures/debug/`
+  (ignored) and keep the committed part small. Python that reads
+  downloaded files runs with `-I`-equivalent care: pass paths as
+  arguments, do not run it from inside the model directory.
+- The model for live tests is Qwen/Qwen3-0.6B, already at
+  `~/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/`
+  (`config.json`, `generation_config.json`, `tokenizer.json`,
+  `tokenizer_config.json`, `model.safetensors`, 1.5 GB, bfloat16).
+  Do not download other models: the disk has about 6 GB free.
+- Scratch files go under
+  `/private/var/folders/_1/4wfvp9l93ln8l9rfqbv8qm_w0000gp/T/opencode/`,
+  and large ones are deleted when you finish.
+- Commit on your branch when done (short imperative subject, a body
+  that says what and why). Do not push, merge or touch other branches.
+- Report: what you built, the acceptance results with the measured
+  numbers, every deviation from the contract, and what you left open.
+  Do not report something as working unless you ran it.
+
+## Wave 1 (parallel; no unit needs another)
+
+### Unit `formats`: safetensors, sampling, config, store
+
+Owns `src/safetensors.jl`, `src/sampling.jl`, `src/config.jl`,
+`src/store.jl`, their tests. Contract: architecture sections 3 to 6.
+
+Acceptance:
+
+- Round trip: `write_safetensors` then `open_safetensors` gives equal
+  arrays for every supported element type and for 0 to 4 dimensions;
+  a file written by Python `safetensors` (a small committed fixture,
+  including a bfloat16 and a float16 tensor) reads to the values Python
+  reports; a file written by lLLM loads in Python (checked once by
+  hand in the fixture script, stated in the report).
+- `raw_tensor` does not copy (the result shares memory with the map).
+- Each malformed-file case of section 3 raises `FormatError`.
+- `sample`: greedy and ties; each filter alone against hand-computed
+  small cases; the order of filters; `allowed`; reproducible with a
+  seeded `rng`; the empirical distribution of 100,000 draws from a
+  small case within 1 % of the expected one.
+- `load_config` on a committed copy of the Qwen3-0.6B `config.json`
+  and `generation_config.json` gives the values of the files; missing
+  optional fields default as documented; unsupported `model_type`
+  raises.
+- `model_dir`, `list_models`, `open_weights` on a fake cache built in a
+  temporary directory, including shards; `download_model` against
+  `file://` or a local server, including resume/skip and a checksum
+  mismatch.
+- Live: `open_weights` on the real model lists 311 tensors;
+  `tensor(w, "model.norm.weight", Float32)` has 1024 finite values;
+  `list_models()` contains `"Qwen/Qwen3-0.6B"`.
+
+### Unit `tokenizer`
+
+Owns `src/tokenizer.jl`, its tests and fixtures. Contract: section 7.
+
+Fixtures (`make_tokenizer_fixtures.py`, using the `tokenizers` and
+`transformers` packages): a tiny tokenizer trained on a small corpus
+inside the script, with the same normaliser, pre-tokeniser, decoder
+and added tokens as Qwen3 (vocabulary around 1000), committed as
+`test/fixtures/tiny-tokenizer/tokenizer.json`; and cases
+`{text, ids, decoded}` for the tiny tokenizer (offline suite) and for
+the real Qwen3 tokenizer (live test). The cases cover: ASCII prose,
+code with indentation and tabs, runs of spaces and newlines, leading
+and trailing whitespace, contractions, digits, CJK, Arabic, emoji with
+modifiers and joiners, combining characters that NFC changes, added
+tokens inside text and adjacent to each other, the empty string, and a
+long mixed text of at least 20 kB.
+
+Acceptance:
+
+- `encode` equals Python on every case, tiny and real.
+- `decode(encode(text))` equals Python's decoding on every case.
+- `Detokenizer`: for every case, pushing the ids one at a time and
+  flushing gives `decode`; nothing returned by `push!` is invalid
+  UTF-8; a multi-byte character split over tokens comes out whole.
+- `special = false` treats added tokens as text.
+- The speed numbers of section 7, measured and reported.
+- Unsupported components raise `FormatError`.
+
+### Unit `chat`: chat types, templates, stream parser
+
+Owns `src/chat.jl`, `src/templates.jl`, `src/parser.jl`, their tests
+and fixtures. Contract: sections 8 to 10.
+
+Fixtures (`make_template_fixtures.py`): the real chat template of
+Qwen3 (in `tokenizer_config.json` of the model directory) rendered by
+`transformers` for at least 30 conversations, committed as JSON
+`{name, messages, tools, enable_thinking, add_generation_prompt,
+rendered}`. They cover: no system message; system message; several
+turns; tools with and without a system message; nested and
+non-ASCII tool schemas; an assistant turn with reasoning before and
+after the last user message; assistant tool calls (one, several, with
+and without text before them; `arguments` given as a JSON string);
+tool results (one, several in a row); `enable_thinking` true and
+false; `add_generation_prompt` true and false; content with leading
+and trailing newlines.
+
+Acceptance:
+
+- `render_prompt` equals `rendered` byte for byte on every fixture.
+- Parser: for a set of generated texts (thinking then answer; answer
+  only; thinking then two tool calls; text then a tool call; a
+  malformed tool call; an unclosed tag at the end; a `<` that starts
+  no tag; non-ASCII text), the events are as specified, and equal for
+  every way of cutting the text: whole, by character, and 200 random
+  cuts with a fixed seed.
+- Round trip: for assistant messages built from parser output,
+  `render_prompt` of the conversation ends with the text the parser
+  was fed (up to the whitespace rule of section 10, which the test
+  states exactly).
+- No held-back text when it cannot be a tag: after feeding "a < b" the
+  text "a < b" has been emitted.
+
+### Unit `probes`: milestone 0 measurements
+
+Owns `bench/probe_q4.jl`, `bench/probe_mmap.jl`, `bench/README.md`,
+`docs/measurements.md`. Uses `--project=bench` (Metal.jl 1.13 or
+later; check and print the version) and `julia -t 10`.
+`bench/feasibility_probe.jl` shows the style and the plain-Julia
+kernel that reached 294 GB/s; its numbers are in `docs/plan.md`,
+section 1.
+
+1. **4-bit matrix-vector product.** Weights quantized to 4 bits in
+   groups along the input dimension, each group with a `Float16` scale
+   and offset (`w = scale * code + offset`), group sizes 32 and 64,
+   codes packed two to a byte in a layout of your choice, input and
+   output `Float16` or `Float32`. Write the kernel in Julia (`@metal`),
+   for a matrix of 4096 inputs and 16384 outputs, several matrices in
+   a row so that at least 1 GB of packed weights is read per timing.
+   Check against a CPU product with the dequantized weights (relative
+   error under 1e-3). Report weights per second and packed GB/s, best
+   of 10, and what was tried to make it faster (work per thread, loop
+   unrolling, reading 32-bit or 64-bit words, where the group sum of
+   the input is computed). The gate: 2.0e11 weights per second (25
+   tokens per second for an 8B model); 3.3e11 would meet the 40 tok/s
+   target of milestone 4. For comparison the `Float16` library product
+   does 1.86e11.
+2. **Zero-copy weights.** Whether a memory-mapped file can back an
+   `MtlArray` without a copy (`unsafe_wrap`, or a Metal buffer made
+   with `newBufferWithBytesNoCopy`), what alignment and length that
+   needs (16 kB pages), whether one buffer over a whole file can be
+   viewed as many arrays at arbitrary offsets, and how the product
+   rate and the process memory compare with a copied array. A
+   safetensors file cannot pad between tensors, so the answer decides
+   the on-disk format of milestone 2.
+3. Optional, if time remains: a product that reads bfloat16 weights
+   (`UInt16`) and converts in the kernel, against the `Float16` rate.
+
+The result is `docs/measurements.md`: what was run, the numbers, and a
+plain verdict on the gate. Report failures as they are; a slow kernel
+is a result.
+
+## Wave 2 (after wave 1 is merged)
+
+### Unit `model`: reference operations, cache, model, parity
+
+Owns `src/ops/reference.jl`, `src/cache.jl`, `src/model.jl`, tests,
+fixtures. Contract: sections 11 to 13. Needs `formats`.
+
+Fixtures (`make_model_fixtures.py`, `torch` and `transformers` on the
+CPU in float32): a tiny random Qwen3 model (2 layers, hidden 64, 4
+heads, 2 key heads, head dimension 24 so that `heads * head_dim`
+differs from `hidden`, vocabulary 256) saved as safetensors with its
+`config.json` under `test/fixtures/tiny-qwen3/`, with logits for a few
+token sequences; and for the real model, for three prompts, the token
+ids, the logits of every position at 1024 fixed vocabulary indices,
+and the 20 largest logits of every position with their ids.
+
+Acceptance:
+
+- Each operation against a direct, obviously correct formula on random
+  input, and `rope!` and `attention` against values recorded from
+  PyTorch.
+- Tiny model: all logits within 1e-4 of PyTorch, offline.
+- `forward!` in one call, token by token, and in uneven chunks gives
+  the same logits (within 1e-4), which tests the cache.
+- `truncate!` then continuing equals a fresh run.
+- Live: Qwen3-0.6B logits within 1e-3 of `transformers` at the
+  recorded indices, and the same 20 largest tokens at every position
+  (report the measured largest difference; about 1e-4 is expected).
+- Report the CPU speed (tokens per second, prefill and decode).
+
+### Unit `generate`: context, generation, a command to try it
+
+Owns `src/generate.jl`, `bench/chat.jl`, tests. Contract: section 14.
+Needs `model`, `tokenizer`, `chat`.
+
+Acceptance:
+
+- With the tiny model and tokenizer, offline: `prefill!` with a
+  repeated, extended, and diverging token list runs only what it must
+  (counted through `trace` or the cache length) and gives the logits of
+  a fresh context; each finish reason; stop strings cut across tokens;
+  `on_text` pieces concatenate to `text`; a seeded run repeats.
+- Live: greedy generation of 48 tokens for two prompts equals
+  `transformers` `generate(do_sample = False)` token for token
+  (fixture); a two-turn conversation reports `cached_tokens` equal to
+  the first turn's prompt plus its answer.
+- `julia --project=. bench/chat.jl "question"` prints an answer from
+  Qwen3-0.6B with timings.
+
+## Wave 3 (after milestone 1 is complete and the probes are read)
+
+- Unit `metal`: `ext/lLLMMetalExt.jl`, milestone 2.
+- Unit `backend`: `ext/lLLMsLLMExt.jl` and the changes in sLLM,
+  milestone 3.
+
+These are specified when wave 2 is merged, because they depend on the
+results of the probes.

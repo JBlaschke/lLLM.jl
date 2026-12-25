@@ -1,0 +1,13 @@
+[deps]
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
+Mmap = "a63ad114-7e13-5084-954f-fe012c677804"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+lLLM = "2848daf3-9ba7-486a-9746-4ad2420ed42c"
+
+[sources]
+lLLM = {path = ".."}
+
+[compat]
+Metal = "1.13"

@@ -1,0 +1,508 @@
+# lLLM.jl: architecture and contracts
+
+This document fixes what the files of lLLM promise each other, so that
+they can be written and changed independently. `docs/plan.md` says why
+and in what order; this says what. Code and this document change
+together. A section marked *planned* has no code yet.
+
+## 1. Conventions
+
+These hold everywhere. Most bugs in a port of a model come from getting
+one of them wrong in one place.
+
+- **Token ids are 0-based**, as in the model files and in Python, and
+  are `Int32`. A sequence of tokens is a `Vector{Int32}`. Only array
+  indexing adds 1: token `t` is column `t + 1` of the embedding, and the
+  largest logit at index `i` is token `i - 1`.
+- **Positions are 0-based**: the first token of a context is at
+  position 0.
+- **A weight matrix is stored as `(in, out)`**: column `j` holds the
+  weights of output `j`. A safetensors file stores a PyTorch `Linear`
+  weight of shape `[out, in]` in row-major order, and Julia arrays are
+  column-major, so the bytes of the file are exactly this array, without
+  a copy. A linear layer is therefore `Wt' * x`, written `linear(Wt, x)`.
+  The embedding is `(hidden, vocab)`: column `t + 1` is token `t`.
+- In general a tensor of shape `[d1, ..., dn]` in a file is a Julia
+  array of size `(dn, ..., d1)` over the same bytes.
+- **Hidden states are `(hidden, T)`**: one column per position.
+  Per-head tensors are `(head_dim, heads, T)`. The projection output of
+  length `heads * head_dim` reshapes to `(head_dim, heads)` without
+  permuting.
+- **The reference implementation computes in `Float32` on `Array`.** It
+  is written to be read and checked, not to be fast.
+- All of `src/` is one module. Each file exports its own public names
+  with an `export` statement at its top; `src/lLLM.jl` only includes.
+  Private helpers start with `_`.
+- A file that is malformed raises `FormatError` (defined in
+  `safetensors.jl`); a wrong argument raises `ArgumentError`.
+
+## 2. Files and layers
+
+```
+src/
+    lLLM.jl             includes only
+    safetensors.jl      safetensors reader and writer         (section 3)
+    sampling.jl         SamplingParams, sample                (section 4)
+    config.jl           config.json -> ModelConfig            (section 5)
+    store.jl            model directories, download, shards   (section 6)
+    tokenizer.jl        byte-level BPE, Detokenizer           (section 7)
+    chat.jl             ChatMessage, ToolCall, Tool           (section 8)
+    templates.jl        chat messages -> prompt text          (section 9)
+    parser.jl           generated text -> text, reasoning,
+                        tool calls                            (section 10)
+    ops/reference.jl    the operations on Array               (section 11)
+    cache.jl            KVCache                               (section 12)
+    model.jl            Model, load_model, forward!           (section 13)
+    generate.jl         Context, prefill!, generate           (section 14)
+ext/
+    lLLMMetalExt.jl     the operations on MtlArray (planned)  (section 15)
+    lLLMsLLMExt.jl      the sLLM backend (planned)            (section 16)
+test/
+    runtests.jl         runs test_*.jl; live_*.jl with LLLM_LIVE=1
+    fixtures/           recorded outputs of the Python originals, and
+                        the make_*.py scripts that record them
+bench/                  probes and benchmarks; own environment with Metal
+```
+
+Dependencies go one way, in the include order of `src/lLLM.jl`. The
+files of sections 3 to 10 depend on nothing but `FormatError`, so each
+is testable alone. `model.jl` uses the operations only through the
+functions of section 11, never by indexing into weights, so that the
+Metal extension can supply the same functions for `MtlArray` and
+`forward!` runs unchanged.
+
+Metal.jl is a weak dependency: the core package loads and is tested
+without it, on any machine. `using Metal, lLLM` loads the extension.
+
+## 3. `safetensors.jl`
+
+The format: 8 bytes little-endian `UInt64` header length `n`, `n` bytes
+of JSON, then the tensor bytes. The JSON maps each tensor name to
+`{"dtype", "shape", "data_offsets": [begin, end]}` with offsets relative
+to the first byte after the header, and may hold `"__metadata__"`, a
+map from string to string.
+
+```julia
+struct FormatError <: Exception
+    msg::String
+end
+
+struct TensorInfo
+    name::String
+    dtype::Symbol          # :F64 :F32 :F16 :BF16 :I64 :I32 :I16 :I8 :U8 :BOOL
+    shape::Vector{Int}     # as in the file (row-major)
+    offset::Int            # first byte, from the start of the file
+    nbytes::Int
+end
+
+struct SafeTensors
+    path::String
+    tensors::Dict{String, TensorInfo}
+    metadata::Dict{String, String}
+    data::Vector{UInt8}    # the whole file, memory-mapped read-only
+end
+
+open_safetensors(path) -> SafeTensors
+Base.keys(st), Base.haskey(st, name), Base.getindex(st, name) -> TensorInfo
+
+raw_tensor(st, name) -> Array      # no copy; size is reverse(shape)
+tensor(st, name, Float32) -> Array{Float32}   # converted copy
+write_safetensors(path, tensors; metadata = Dict{String, String}())
+bf16_to_f32(x::UInt16) -> Float32
+```
+
+- `raw_tensor` returns an array over the mapped bytes with the element
+  type of the file: `Float32`, `Float16`, `Int64` and so on, and
+  `UInt16` for `:BF16` (Julia has no bfloat16 type). It must not copy
+  when the offset is a multiple of the element size; otherwise it may.
+- `tensor(st, name, Float32)` converts `:F64`, `:F32`, `:F16`, `:BF16`
+  to a new `Array{Float32}`. A bfloat16 value is the upper 16 bits of a
+  `Float32`, so the conversion is exact.
+- `write_safetensors` takes a dictionary (or vector of pairs, order
+  kept) from names to arrays of `Float32`, `Float16`, `Int32`, `Int64`,
+  `UInt8`. An array of size `(dn, ..., d1)` is written with shape
+  `[d1, ..., dn]`, so that reading gives back the same array. The header
+  is padded with spaces so that the data starts at a multiple of 8.
+- Malformed input (short file, header length beyond the file, offsets
+  outside the data, size not matching shape and dtype, unknown dtype)
+  raises `FormatError` naming the path and the tensor.
+
+## 4. `sampling.jl`
+
+```julia
+Base.@kwdef struct SamplingParams
+    temperature::Float64 = 0.0     # 0 means greedy
+    top_k::Int           = 0       # 0 means off
+    top_p::Float64       = 1.0     # 1 means off
+    min_p::Float64       = 0.0     # 0 means off
+end
+
+sample(logits::AbstractVector{<:Real}, params, rng; allowed = nothing)
+    -> Int32                       # a 0-based token id
+```
+
+- Greedy takes the largest logit; ties go to the lowest id.
+- Otherwise, in this order, as in `transformers`: divide by the
+  temperature; keep the `top_k` largest; keep the smallest set of the
+  most probable tokens whose probability sums to `top_p` or more; drop
+  tokens whose probability is below `min_p` times the largest; draw
+  from what is left, renormalised.
+- `allowed`, if given, is a collection of 0-based ids or a `BitVector`
+  over the vocabulary; all other tokens are excluded before anything
+  else (for constrained output, later).
+- The result depends only on the arguments and the state of `rng`. No
+  allocation proportional to the vocabulary beyond one work vector is a
+  goal, not a contract.
+
+## 5. `config.jl`
+
+```julia
+struct ModelConfig
+    family::Symbol                 # :qwen3
+    vocab_size::Int
+    hidden_size::Int
+    intermediate_size::Int
+    num_layers::Int
+    num_heads::Int
+    num_kv_heads::Int
+    head_dim::Int
+    rms_norm_eps::Float32
+    rope_theta::Float64
+    max_positions::Int
+    tie_embeddings::Bool
+    bos_token_id::Union{Nothing, Int32}
+    eos_token_ids::Vector{Int32}   # every id that ends generation
+    sampling::SamplingParams       # the model's recommended defaults
+end
+
+load_config(dir) -> ModelConfig
+ModelConfig(; kwargs...)           # for tests and tiny models
+```
+
+`load_config` reads `config.json` and, if present,
+`generation_config.json` (its `eos_token_id` list, `temperature`,
+`top_k`, `top_p`). The family comes from `model_type`; an unsupported
+one raises `ArgumentError` listing the supported ones. `head_dim`
+defaults to `hidden_size ÷ num_heads` when the file has none. Note that
+for Qwen3 `num_heads * head_dim` differs from `hidden_size`
+(0.6B: 16 * 128 = 2048 against 1024).
+
+## 6. `store.jl`
+
+Models live in the Hugging Face cache, in its layout, so that files
+downloaded by other tools are found and nothing is stored twice:
+`<cache>/models--<org>--<name>/refs/<revision>` holds a commit hash and
+`<cache>/models--<org>--<name>/snapshots/<hash>/` the files.
+
+```julia
+hf_cache_dir() -> String
+    # $HF_HUB_CACHE, else $HF_HOME/hub, else ~/.cache/huggingface/hub
+model_dir(name; revision = "main") -> Union{String, Nothing}
+    # a directory path is returned as it is; "org/name" is looked up
+list_models() -> Vector{String}      # "org/name" of each usable model
+download_model(name; revision = "main", endpoint = ..., progress = nothing)
+    -> String                        # the snapshot directory
+
+struct WeightFiles
+    files::Vector{SafeTensors}
+    index::Dict{String, Int}         # tensor name -> position in files
+end
+open_weights(dir) -> WeightFiles     # model.safetensors or all shards
+Base.keys(w), Base.haskey(w, name), Base.getindex(w, name) -> TensorInfo
+raw_tensor(w, name), tensor(w, name, Float32)   # as in section 3
+```
+
+- A model is usable when its directory has `config.json` with a
+  supported `model_type`, `tokenizer.json`, and `model.safetensors` or
+  shards `model-XXXXX-of-YYYYY.safetensors`.
+- `download_model` fetches `config.json`, `generation_config.json`,
+  `tokenizer.json`, `tokenizer_config.json` and the weights from
+  `<endpoint>/<name>/resolve/<revision>/<file>` (endpoint from
+  `$HF_ENDPOINT`, default `https://huggingface.co`) with `Downloads`,
+  into the layout above, writing to a temporary name and renaming, and
+  checks the size and, where the server gives one, the SHA-256. It
+  skips files that are complete. The unit tests exercise it against
+  `file://` URLs or a local server, never the network.
+
+## 7. `tokenizer.jl`
+
+Byte-level BPE as written by Hugging Face `tokenizers` in
+`tokenizer.json`: normaliser (NFC), pre-tokeniser (a split regex, then
+bytes mapped to the 256 printable stand-in characters), merges by rank,
+and added tokens that are cut out of the text before anything else.
+
+```julia
+load_tokenizer(dir_or_file) -> Tokenizer
+encode(tok, text; special = true) -> Vector{Int32}
+decode(tok, ids; skip_special = false) -> String
+token_id(tok, piece) -> Union{Int32, Nothing}   # an added token, or a vocabulary entry
+token_bytes(tok, id) -> Vector{UInt8}
+is_special(tok, id) -> Bool
+vocab_size(tok) -> Int                          # including added tokens
+
+Detokenizer(tok; skip_special = false)
+push!(d::Detokenizer, id) -> String
+flush!(d::Detokenizer) -> String
+```
+
+- `encode` must give exactly the ids of the Python tokenizer
+  (`add_special_tokens = False`) for every case in the fixtures. With
+  `special = true`, added tokens that occur in the text become their
+  ids (`"<|im_end|>"`, also the non-special ones such as `"<think>"`);
+  with `special = false` the text is treated as plain text.
+- `decode` concatenates the bytes of the tokens and replaces invalid
+  UTF-8 with U+FFFD, as Python does.
+- `Detokenizer` is for streaming: `push!` returns the text that became
+  complete with this token, and holds back the bytes of an unfinished
+  UTF-8 sequence. The concatenation of everything returned, plus
+  `flush!`, equals `decode` of all pushed ids.
+- Speed: encoding 100 kB of English text takes less than 0.2 s after
+  warm-up (an agent's first request is 10,000 to 20,000 tokens), and
+  loading the Qwen3 tokenizer less than 2 s.
+- Unsupported components in `tokenizer.json` (another model type,
+  normaliser or pre-tokeniser) raise `FormatError` naming them, rather
+  than tokenizing wrongly.
+
+## 8. `chat.jl`
+
+lLLM does not depend on sLLM, so it has its own small chat types. The
+sLLM extension converts.
+
+```julia
+struct ToolCall
+    id::String              # "" when the model's format has none
+    name::String
+    arguments::String       # JSON text of an object
+end
+
+struct ChatMessage
+    role::Symbol            # :system | :user | :assistant | :tool
+    content::String
+    reasoning::String       # assistant only; "" if none
+    tool_calls::Vector{ToolCall}    # assistant only
+    tool_call_id::String    # tool only; "" if none
+end
+ChatMessage(role, content; reasoning = "", tool_calls = ToolCall[],
+    tool_call_id = "")
+
+struct Tool
+    name::String
+    description::String
+    parameters::Any         # JSON Schema, as JSON.parse gives it
+end
+```
+
+## 9. `templates.jl`
+
+```julia
+render_prompt(family::Symbol, messages, tools = Tool[];
+    add_generation_prompt = true, thinking = true) -> String
+```
+
+The chat template of each model family is written in Julia and must
+reproduce the output of the model's own Jinja template byte for byte,
+for every case in the fixtures (`thinking` is the template's
+`enable_thinking`). JSON inside the prompt (the tool list) is written
+the way Python's `json.dumps(x, ensure_ascii = False)` writes it: `", "`
+and `": "` as separators, keys in their original order. An unknown
+family raises `ArgumentError`.
+
+A consequence that `generate.jl` relies on: rendering a conversation
+again after a turn does not always extend the previous prompt (Qwen3
+drops the reasoning of turns before the last user message). The context
+therefore compares token lists and keeps only the common prefix
+(section 14).
+
+## 10. `parser.jl`
+
+Turns the text a model generates into events, incrementally.
+
+```julia
+abstract type ParseEvent end
+struct TextEvent      <: ParseEvent; text::String end
+struct ReasoningEvent <: ParseEvent; text::String end
+struct ToolCallEvent  <: ParseEvent; call::ToolCall end
+
+StreamParser(family::Symbol)
+feed!(p::StreamParser, text) -> Vector{ParseEvent}
+finish!(p::StreamParser) -> Vector{ParseEvent}
+```
+
+For `:qwen3`: `<think>` to `</think>` is reasoning, `<tool_call>` to
+`</tool_call>` holds one JSON object `{"name": ..., "arguments": {...}}`,
+everything else is text.
+
+- The result does not depend on how the text is cut into pieces: feeding
+  it character by character gives the same concatenated text, reasoning
+  and calls as feeding it whole. The parser holds back only what could
+  still become a tag.
+- Text and reasoning are emitted as early as that rule allows.
+- Whitespace follows the template, so that a parsed turn renders back to
+  the tokens that were generated: reasoning has the newlines next to
+  the tags removed, text has its leading newlines removed, and the
+  newlines between `</think>`, text and `<tool_call>` blocks are not
+  text.
+- A tool call is emitted whole when its closing tag arrives. Its
+  `arguments` is the JSON text of the arguments object; its `id` is "".
+  A block that is not such an object, or is still open at `finish!`
+  and does not parse, is emitted as text, tags included, so that
+  nothing the model wrote is lost.
+
+## 11. `ops/reference.jl`
+
+The operations of a Llama-family decoder, on `Array{Float32}`. The
+Metal extension adds methods of the same functions for `MtlArray`.
+
+```julia
+linear(Wt, x)                 # Wt' * x; x is (in,) or (in, T)
+rmsnorm(x, w, eps)            # along the first dimension
+swiglu(gate, up)              # silu.(gate) .* up
+embed(E, tokens)              # (hidden, T); tokens are 0-based
+
+struct RopeTable{A}
+    cos::A                    # (head_dim ÷ 2, positions)
+    sin::A
+end
+rope_table(head_dim, theta, positions) -> RopeTable
+rope!(x, table, p0)           # x is (head_dim, heads, T), in place
+
+attention(q, k, v, n) -> (head_dim, heads, T)
+```
+
+- `rmsnorm`: `x .* w ./ sqrt(mean(x .^ 2) + eps)` over the first
+  dimension, for each column (or each head and column).
+- `rope!` rotates the vectors at positions `p0, p0 + 1, ...`. With
+  `h = head_dim ÷ 2` and `angle(i, p) = p / theta ^ ((i - 1) / h)` for
+  `i` in `1:h`, component `i` pairs with component `i + h` (not with
+  its neighbour): `x[i] <- x[i] cos - x[i + h] sin` and
+  `x[i + h] <- x[i + h] cos + x[i] sin`.
+- `attention`: `q` holds the queries of the last `T` of `n` positions;
+  `k` and `v` are `(head_dim, kv_heads, capacity)` with `capacity >= n`
+  and the first `n` filled. Query `t` (1-based) sees keys `1 : n - T + t`.
+  Scores are `q' * k / sqrt(head_dim)`, then softmax. Query head `j`
+  (0-based) uses key head `j ÷ (heads ÷ kv_heads)`.
+
+## 12. `cache.jl`
+
+```julia
+mutable struct KVCache{A}
+    k::Vector{A}              # per layer: (head_dim, kv_heads, capacity)
+    v::Vector{A}
+    len::Int                  # positions filled
+end
+
+KVCache(model; capacity = 4096)
+Base.length(c), capacity(c)
+reserve!(c, n)                # room for n positions; keeps the contents
+truncate!(c, n)               # forget positions n and later
+Base.empty!(c)
+```
+
+`reserve!` grows geometrically up to the model's `max_positions`, and
+raises `ArgumentError` beyond it.
+
+## 13. `model.jl`
+
+```julia
+struct LayerWeights{M, V}
+    attn_norm::V
+    q::M; k::M; v::M; o::M        # (in, out), as stored
+    q_norm::V; k_norm::V          # over head_dim (Qwen3)
+    mlp_norm::V
+    gate::M; up::M; down::M
+end
+
+struct Model{M, V}
+    config::ModelConfig
+    embed::M                      # (hidden, vocab)
+    layers::Vector{LayerWeights{M, V}}
+    final_norm::V
+    head::M                       # the same array as embed when tied
+    rope::RopeTable
+end
+
+load_model(dir) -> Model{Matrix{Float32}, Vector{Float32}}
+forward!(model, cache, tokens; all_logits = false, trace = nothing)
+```
+
+`forward!` runs `tokens` (0-based ids) at positions `length(cache)` and
+following, appends their keys and values to the cache, and returns the
+logits of the last position, `(vocab,)`, or of all, `(vocab, T)`.
+`trace`, if given, is called as `trace(name, array)` after the embedding
+and after each layer, for finding where a port diverges.
+
+One layer of Qwen3, with `x` the hidden states:
+
+```
+a  = rmsnorm(x, attn_norm)
+q  = rope(rmsnorm(heads(linear(q, a)), q_norm))
+k  = rope(rmsnorm(heads(linear(k, a)), k_norm))    -> cache
+v  = heads(linear(v, a))                           -> cache
+x += linear(o, flat(attention(q, cache.k, cache.v)))
+m  = rmsnorm(x, mlp_norm)
+x += linear(down, swiglu(linear(gate, m), linear(up, m)))
+```
+
+and at the end `logits = linear(head, rmsnorm(x, final_norm))`. There
+are no biases. Tensor names in the file:
+`model.embed_tokens.weight`, `model.layers.<i>.input_layernorm.weight`,
+`model.layers.<i>.self_attn.{q,k,v,o}_proj.weight`,
+`model.layers.<i>.self_attn.{q,k}_norm.weight`,
+`model.layers.<i>.post_attention_layernorm.weight`,
+`model.layers.<i>.mlp.{gate,up,down}_proj.weight`, `model.norm.weight`,
+`lm_head.weight` (present even when tied; then it is not loaded).
+
+## 14. `generate.jl`
+
+```julia
+mutable struct Context{M}
+    model::M
+    cache::KVCache
+    tokens::Vector{Int32}         # exactly what the cache holds
+end
+Context(model; capacity = 4096)
+
+prefill!(ctx, tokens; chunk = 512) -> logits of the last position
+
+Base.@kwdef struct GenerationResult
+    tokens::Vector{Int32}         # generated, without the end token
+    text::String
+    finish::Symbol                # :stop | :length | :stop_sequence | :interrupted
+    prompt_tokens::Int
+    cached_tokens::Int            # of the prompt, already in the cache
+    prefill_seconds::Float64
+    decode_seconds::Float64
+end
+
+generate(ctx, tokenizer, prompt_tokens;
+    max_tokens = 1024, sampling = SamplingParams(), rng = default_rng(),
+    stop = String[], on_text = nothing, should_stop = nothing
+) -> GenerationResult
+```
+
+- `prefill!` makes the context hold exactly `tokens`: it keeps the
+  longest common prefix of `tokens` and `ctx.tokens`, truncates the
+  cache to it, and runs the rest in chunks. When nothing is left to
+  run, it steps back one token, because the logits of the last position
+  are needed.
+- `generate` prefills, then samples until an end token of the model
+  (`:stop`), `max_tokens` (`:length`), a stop string (`:stop_sequence`;
+  the text is cut before it and never delivered to `on_text`), or
+  `should_stop()` returning true, checked between tokens
+  (`:interrupted`). Generated tokens are appended to the context, so
+  the next turn of the conversation reuses them.
+- `on_text(piece)` receives complete UTF-8 text as it is produced, held
+  back only as far as a stop string could still begin.
+
+## 15. `ext/lLLMMetalExt.jl` (planned)
+
+Methods of the functions of section 11 for `MtlArray`, a
+`to_metal(model)` that moves the weights (`Float16`), and Julia kernels
+where no library call exists (fused normalisation, rotary positions,
+attention over the cache, quantized products). Each is tested against
+the reference.
+
+## 16. `ext/lLLMsLLMExt.jl` (planned)
+
+`LocalBackend <: sLLM.AbstractBackend`, registered as `local`. See
+`docs/plan.md`, section 3.
