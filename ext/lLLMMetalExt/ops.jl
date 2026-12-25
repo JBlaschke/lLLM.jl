@@ -159,12 +159,29 @@ function lLLM.attention(
             threads = 32S, groups = (heads, T)
         )
     else
-        launch(
-            attention_block_kernel!,
-            out, q, k, v, Int32(n), Int32(heads ÷ kvh), scale,
-            Val(cld(hd, 32)), Val(hd);
-            threads = 128, groups = (heads, cld(T, 4))
-        )
+        done = 0
+        if T >= 8 && hd % 8 == 0 && hd <= 128
+            done = 8 * (T ÷ 8)
+            q2   = reshape(q, hd * heads, T)
+            o2   = reshape(out, hd * heads, T)
+            k2   = reshape(k, hd * kvh, :)
+            v2   = reshape(v, hd * kvh, :)
+            launch(
+                attention_mma_kernel!,
+                o2, q2, k2, v2, Int32(n), Int32(heads ÷ kvh), scale,
+                Val(hd ÷ 8);
+                threads = 128, groups = (heads, cld(done ÷ 8, 4))
+            )
+            foreach(Metal.unsafe_free!, (q2, o2, k2, v2))
+        end
+        if done < T
+            launch(
+                attention_block_kernel!,
+                out, q, k, v, Int32(n), Int32(heads ÷ kvh), scale,
+                Int32(done), Val(cld(hd, 32)), Val(hd);
+                threads = 128, groups = (heads, cld(T - done, 4))
+            )
+        end
     end
     return out
 end

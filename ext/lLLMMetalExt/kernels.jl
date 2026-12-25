@@ -384,13 +384,13 @@ end
 # components. A threadgroup is 4 simdgroups: 4 consecutive queries of one
 # head. No score array.
 function attention_block_kernel!(
-            out, q, k, v, n, group, scale, ::Val{ER}, ::Val{HD}
+            out, q, k, v, n, group, scale, qoff, ::Val{ER}, ::Val{HD}
         ) where {ER, HD}
     lane = Int32(thread_index_in_simdgroup()) - Int32(1)
     sg   = Int32(simdgroup_index_in_threadgroup()) - Int32(1)
     j    = Int32(threadgroup_position_in_grid().x)
-    t    = (Int32(threadgroup_position_in_grid().y) - Int32(1)) * Int32(4) +
-        sg + Int32(1)
+    t    = qoff + (Int32(threadgroup_position_in_grid().y) - Int32(1)) *
+        Int32(4) + sg + Int32(1)
     hd   = Int32(HD)
     T    = Int32(size(q, 3))
     g    = (j - Int32(1)) ÷ group + Int32(1)
@@ -435,6 +435,228 @@ function attention_block_kernel!(
     end
     if t <= T
         tdone!(out, acc, l, lane, j, t, hd, Int32(1))
+    end
+    return
+end
+
+
+# --- Prefill attention with 8x8 matrix products (simdgroup_matrix) ---
+
+const Frag = NTuple{64, VecElement{Float32}}
+
+@inline tmax(::Tuple{}) = -Inf32
+@inline tmax(t::Tuple) = max(t[1], tmax(Base.tail(t)))
+@inline tsum(::Tuple{}) = 0f0
+@inline tsum(t::Tuple) = t[1] + tsum(Base.tail(t))
+
+# S tile (8 queries x 8 keys) = sum over the head dimension of Q * K^T; `qf`
+# holds the query fragments, `row` is the first row of this key-value head in
+# the 2-D key array, `col` the first key.
+@inline qk_tile(::Tuple{}, k, row, col, acc) = acc
+@inline function qk_tile(qf::Tuple, k, row, col, acc)
+    kf = simdgroup_load(k, (row, col))
+    acc = simdgroup_multiply_accumulate(qf[1], kf, acc)
+    return qk_tile(Base.tail(qf), k, row + 8, col, acc)
+end
+
+@inline put_row!(ss, r, col, ::Tuple{}) = nothing
+@inline function put_row!(ss, r, col, p::Tuple)
+    @inbounds ss[r + Int32(1), col] = p[1]
+    return put_row!(ss, r, col + Int32(1), Base.tail(p))
+end
+
+@inline stash_frags!(os, ::Tuple{}, col, row) = nothing
+@inline function stash_frags!(os, O::Tuple, col, row)
+    simdgroup_store(O[1], os, (Int64(1), Int64(col)))
+    return stash_frags!(os, Base.tail(O), col + 8, row)
+end
+
+# O[i] += P * V[:, i-th block of components]; `row` and `col` locate the
+# transposed 8 x 8 block of the 2-D value array
+@inline pv_tile(::Tuple{}, P, v, row, col) = ()
+@inline function pv_tile(O::Tuple, P, v, row, col)
+    vf = simdgroup_load(v, (row, col), Val(false))
+    o  = simdgroup_multiply_accumulate(P, vf, O[1])
+    return (o, pv_tile(Base.tail(O), P, v, row + 8, col)...)
+end
+
+@inline rescale(::Tuple{}, D) = ()
+@inline rescale(O::Tuple, D) =
+    (simdgroup_multiply(D, O[1]), rescale(Base.tail(O), D)...)
+
+# One step of the online softmax for 8 queries and `8NT` keys from `kb + 1`:
+# the scores by matrix products, the weights by the lanes (a lane takes one
+# query and `2NT` of the keys), the sum with the values again by matrix
+# products. `dg` holds the correction of the sums so far as a diagonal
+# matrix: a row scale of the fragments `O`.
+@inline function mma_step(
+            O, m, l, qf, k, v, ss, dg, row0, kb, sg, lane, scale,
+            ::Val{NT}
+        ) where {NT}
+    r    = lane % Int32(8)
+    qt   = lane ÷ Int32(8)
+    base = Int32(32) * sg
+    simdgroup_barrier(Metal.MemoryFlagThreadGroup)
+    for tj in Int32(0):Int32(NT - 1)
+        S = qk_tile(
+            qf, k, row0, Int64(kb + 8 * tj + 1),
+            Metal.simdgroup_matrix_init_filled(0f0)
+        )
+        simdgroup_store(S, ss, (Int64(1), Int64(base + 8 * tj + 1)))
+    end
+    simdgroup_barrier(Metal.MemoryFlagThreadGroup)
+    c0   = qt * Int32(2NT)
+    sv   = ntuple(
+        e -> @inbounds(ss[r + Int32(1), base + c0 + Int32(e)]) * scale,
+        Val(2NT)
+    )
+    rmax = tmax(sv)
+    rmax = max(rmax, simd_shuffle_xor(rmax, 0x08))
+    rmax = max(rmax, simd_shuffle_xor(rmax, 0x10))
+    mnew = max(m, rmax)
+    corr = exp(m - mnew)
+    pv   = map(s -> exp(s - mnew), sv)
+    put_row!(ss, r, base + c0 + Int32(1), pv)
+    psum = tsum(pv)
+    psum += simd_shuffle_xor(psum, 0x08)
+    psum += simd_shuffle_xor(psum, 0x10)
+    l    = l * corr + psum
+    if qt == Int32(0)
+        @inbounds dg[r + Int32(1), Int32(8) * sg + r + Int32(1)] = corr
+    end
+    simdgroup_barrier(Metal.MemoryFlagThreadGroup)
+    D = simdgroup_load(dg, (Int64(1), Int64(8 * sg + 1)))
+    O = rescale(O, D)
+    for tj in Int32(0):Int32(NT - 1)
+        P = simdgroup_load(ss, (Int64(1), Int64(base + 8 * tj + 1)))
+        O = pv_tile(O, P, v, row0, Int64(kb + 8 * tj + 1))
+    end
+    return O, mnew, l
+end
+
+@inline kdot2(::Tuple{}, k, lane, row, i, hd, e) = 0f0
+@inline function kdot2(qv::Tuple, k, lane, row, i, hd, e)
+    c = component(lane, e)
+    x = c <= hd ? qv[1] * @inbounds(k[row + c, i]) : 0f0
+    return x + kdot2(Base.tail(qv), k, lane, row, i, hd, e + 1)
+end
+
+@inline vstep2(::Tuple{}, v, lane, row, i, hd, e, corr, p) = ()
+@inline function vstep2(acc::Tuple, v, lane, row, i, hd, e, corr, p)
+    c  = component(lane, e)
+    vv = c <= hd ? @inbounds(v[row + c, i]) : 0f0
+    return (
+        acc[1] * corr + p * vv,
+        vstep2(Base.tail(acc), v, lane, row, i, hd, e + 1, corr, p)...
+    )
+end
+
+@inline function load_o(os, qi, off, lane, hd, ::Val{ER}) where {ER}
+    return ntuple(Val(ER)) do e
+        c = component(lane, e)
+        c <= hd ? @inbounds(os[qi, off + c]) : 0f0
+    end
+end
+
+@inline function write_o!(out, acc::Tuple, l, lane, row, t, hd, e)
+    c = component(lane, e)
+    if c <= hd
+        @inbounds out[row + c, t] = acc[1] / l
+    end
+    return write_o!(out, Base.tail(acc), l, lane, row, t, hd, e + 1)
+end
+@inline write_o!(out, ::Tuple{}, l, lane, row, t, hd, e) = nothing
+
+# Prefill attention for blocks of 8 queries of one head (a simdgroup each; a
+# threadgroup has 4). The arrays are the 2-D reshapes (hd * heads, T) of q and
+# out and (hd * kv_heads, capacity) of k and v. The keys that all 8 queries
+# see are done by `mma_step`; the few after them (at most 15, where the
+# causal mask cuts) one query at a time with the scalar online softmax,
+# continuing from the state of the first part. Queries are 8 * (T ÷ 8) or
+# fewer; the rest is for `attention_block_kernel!`.
+function attention_mma_kernel!(
+            out, q, k, v, n, group, scale, ::Val{NF}
+        ) where {NF}
+    HD   = Int32(8NF)
+    ER   = cld(8NF, 32)
+    lane = Int32(thread_index_in_simdgroup()) - Int32(1)
+    sg   = Int32(simdgroup_index_in_threadgroup()) - Int32(1)
+    j    = Int32(threadgroup_position_in_grid().x)
+    blk  = (Int32(threadgroup_position_in_grid().y) - Int32(1)) * Int32(4) + sg
+    T    = Int32(size(q, 2))
+    g    = (j - Int32(1)) ÷ group + Int32(1)
+    r    = lane % Int32(8)
+    qt   = lane ÷ Int32(8)
+
+    ss = MtlThreadGroupArray(Float32, (8, 128))
+    dg = MtlThreadGroupArray(Float32, (8, 32))
+    os = MtlThreadGroupArray(Float32, (8, 32NF))
+    ms = MtlThreadGroupArray(Float32, 32)
+    ls = MtlThreadGroupArray(Float32, 32)
+    for e in lane:Int32(32):Int32(63)
+        @inbounds dg[e % Int32(8) + Int32(1), Int32(8) * sg + e ÷ Int32(8) +
+            Int32(1)] = 0f0
+    end
+    simdgroup_barrier(Metal.MemoryFlagThreadGroup)
+
+    if blk < T ÷ Int32(8)
+        t0    = blk * Int32(8)
+        kfull = ((n - T + t0 + Int32(1)) ÷ Int32(8)) * Int32(8)
+        row0  = Int64(HD * (g - Int32(1)) + Int32(1))
+        qf    = ntuple(Val(NF)) do ci
+            simdgroup_load(
+                q, (Int64(HD * (j - Int32(1)) + Int32(8 * (ci - 1)) + Int32(1)),
+                    Int64(t0 + Int32(1))), Val(false)
+            )
+        end
+        O  = ntuple(_ -> Metal.simdgroup_matrix_init_filled(0f0), Val(NF))
+        m  = -Inf32
+        l  = 0f0
+        kb = Int32(0)
+        while kb + Int32(32) <= kfull
+            O, m, l = mma_step(
+                O, m, l, qf, k, v, ss, dg, row0, kb, sg, lane, scale, Val(4)
+            )
+            kb += Int32(32)
+        end
+        while kb + Int32(8) <= kfull
+            O, m, l = mma_step(
+                O, m, l, qf, k, v, ss, dg, row0, kb, sg, lane, scale, Val(1)
+            )
+            kb += Int32(8)
+        end
+        stash_frags!(os, O, HD * sg + Int32(1), Int32(1))
+        if qt == Int32(0)
+            @inbounds ms[Int32(8) * sg + r + Int32(1)] = m
+            @inbounds ls[Int32(8) * sg + r + Int32(1)] = l
+        end
+        simdgroup_barrier(Metal.MemoryFlagThreadGroup)
+
+        orow = Int32(HD * (j - Int32(1)))
+        for qi in Int32(0):Int32(7)
+            t   = t0 + qi + Int32(1)
+            vis = n - T + t
+            qv  = ntuple(Val(ER)) do e
+                c = component(lane, e)
+                c <= HD ? @inbounds(q[orow + c, t]) * scale : 0f0
+            end
+            mq  = @inbounds ms[Int32(8) * sg + qi + Int32(1)]
+            lq  = @inbounds ls[Int32(8) * sg + qi + Int32(1)]
+            acc = load_o(os, qi + Int32(1), HD * sg, lane, HD, Val(ER))
+            i   = kfull + Int32(1)
+            krow = Int32(HD * (g - Int32(1)))
+            while i <= vis
+                s    = simd_sum(kdot2(qv, k, lane, krow, i, HD, Int32(1)))
+                mnew = max(mq, s)
+                corr = exp(mq - mnew)
+                p    = exp(s - mnew)
+                lq   = lq * corr + p
+                acc  = vstep2(acc, v, lane, krow, i, HD, Int32(1), corr, p)
+                mq   = mnew
+                i   += Int32(1)
+            end
+            write_o!(out, acc, lq, lane, orow, t, HD, Int32(1))
+        end
     end
     return
 end

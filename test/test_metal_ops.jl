@@ -91,7 +91,12 @@ end
                 # one query over a long context: the keys are cut into pieces
                 (128, 16, 8, 1, 3000, 3200), (128, 32, 8, 1, 5000, 5000),
                 (64, 8, 8, 1, 1000, 1024), (24, 4, 2, 1, 2000, 2048),
-                (24, 6, 2, 1, 2000, 2048)
+                (24, 6, 2, 1, 2000, 2048),
+                # several queries: blocks of 8 by matrix products, and the
+                # keys after the last whole block of 8 one by one
+                (24, 4, 2, 16, 64, 64), (64, 8, 2, 40, 300, 300),
+                (128, 32, 8, 64, 64, 64), (128, 16, 8, 64, 200, 256),
+                (128, 16, 8, 512, 2000, 2048), (128, 16, 8, 515, 777, 800)
             ]
         q = randn(rng, Float32, hd, heads, T)
         k = randn(rng, Float32, hd, kvh, cap)
