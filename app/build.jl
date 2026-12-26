@@ -1,0 +1,26 @@
+# Builds the relocatable `lllm` application:
+#
+#     julia --project=app/builder app/build.jl [<output dir>]
+#
+# The bundle is <output dir>/lllm (default app/build/lllm); bin/lllm is the
+# launcher (launcher.sh), bin/lllm-bin the compiled executable. Needs about
+# 16 GB of memory and several minutes; docs/app.md has the numbers.
+using PackageCompiler
+
+dir = @__DIR__
+out = joinpath(abspath(isempty(ARGS) ? joinpath(dir, "build") : ARGS[1]), "lllm")
+
+seconds = @elapsed create_app(
+    dir, out;
+    executables = ["lllm-bin" => "julia_main"],
+    precompile_execution_file = joinpath(dir, "precompile_app.jl"),
+    incremental = false, filter_stdlibs = true, force = true
+)
+
+launcher = joinpath(out, "bin", "lllm")
+cp(joinpath(dir, "launcher.sh"), launcher; force = true)
+chmod(launcher, 0o755)
+
+mib = parse(Int, split(read(`du -sk $out`, String))[1]) / 1024
+println("built ", out)
+println("time ", round(seconds; digits = 0), " s, size ", round(mib; digits = 0), " MiB")

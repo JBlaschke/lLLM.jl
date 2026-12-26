@@ -1,3 +1,7 @@
+name = "lLLMApp"
+uuid = "9c3b5d7e-2a41-4f68-b0d5-7e8a1c4f2b36"
+version = "0.1.0"
+
 [deps]
 Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
 lLLM = "2848daf3-9ba7-486a-9746-4ad2420ed42c"
@@ -7,3 +11,4 @@ lLLM = {path = ".."}
 
 [compat]
 Metal = "1.13"
+julia = "1.11"
