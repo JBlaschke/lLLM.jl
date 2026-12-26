@@ -154,10 +154,13 @@ end
 end
 @inline stash!(acs, ::Tuple{}, sg, lane, e) = nothing
 
+# A loop over the components, not a recursion on `e`: a function that calls
+# itself is not inlined into the kernel, and GPUCompiler then warns that it
+# cannot lower the error paths left in it.
 @inline function combine!(
-            out, acs, ms, den, mx, ::Val{S}, j, t, hd, lane, e, ::Val{ER}
+            out, acs, ms, den, mx, ::Val{S}, j, t, hd, lane, ::Val{ER}
         ) where {S, ER}
-    if e <= ER
+    for e in Int32(1):Int32(ER)
         c   = component(lane, e)
         tot = 0f0
         for s in Int32(1):Int32(S)
@@ -166,7 +169,6 @@ end
         if c <= hd
             @inbounds out[c, j, t] = tot / den
         end
-        combine!(out, acs, ms, den, mx, Val(S), j, t, hd, lane, e + 1, Val(ER))
     end
     return
 end
@@ -227,18 +229,16 @@ function attention_kernel!(
         for s in Int32(1):Int32(S)
             den += exp(@inbounds(ms[s]) - mx) * @inbounds ls[s]
         end
-        combine!(
-            out, acs, ms, den, mx, Val(S), j, t, hd, lane, Int32(1), Val(ER)
-        )
+        combine!(out, acs, ms, den, mx, Val(S), j, t, hd, lane, Val(ER))
     end
     return
 end
 
 @inline function split_combine!(
             ws, acs, ms, den, mx, hh, ::Val{GS}, ::Val{S}, j, sp, hd, lane,
-            e, ::Val{ER}
+            ::Val{ER}
         ) where {GS, S, ER}
-    if e <= ER
+    for e in Int32(1):Int32(ER)
         c   = component(lane, e)
         tot = 0f0
         for s in hh + Int32(1):Int32(GS):Int32(S)
@@ -247,10 +247,6 @@ end
         if c <= hd
             @inbounds ws[c, j, sp] = tot
         end
-        split_combine!(
-            ws, acs, ms, den, mx, hh, Val(GS), Val(S), j, sp, hd, lane,
-            e + 1, Val(ER)
-        )
     end
     return
 end
@@ -326,7 +322,7 @@ function attention_split_kernel!(
         end
         split_combine!(
             ws, acs, ms, den, mx, sg, Val(GS), Val(S), j, sp, hd, lane,
-            Int32(1), Val(ER)
+            Val(ER)
         )
         if lane == Int32(0)
             @inbounds ws[hd + Int32(1), j, sp] = mx
