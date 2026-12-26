@@ -971,3 +971,55 @@ Tests: `test/test_serve.jl` (stand-in models over in-process pipes,
 `test/live_serve_connect.jl` (`bin/lllm serve` children with Qwen3-0.6B,
 the second over a socket; `LLLM_LIVE=1`; need `app/` instantiated).
 Benchmark: `bench/serve.jl`.
+
+## 18. `app/`: the compiled `lllm` (milestone 7)
+
+User documentation is `docs/app.md`; measurements are in section 9 of
+`docs/measurements.md`.
+
+```
+app/Project.toml       package lLLMApp: lLLM (path ".."), Metal
+app/src/lLLMApp.jl     command(args)::Int, julia_main()::Cint
+app/lllm.jl            what bin/lllm runs from a checkout (not compiled)
+app/precompile_app.jl  the precompile run
+app/fixture.jl         write_model: a small random Qwen3 as a directory
+app/build.jl           julia --project=app/builder app/build.jl [<dir>]
+app/builder/Project.toml   PackageCompiler (this environment only)
+app/launcher.sh        becomes bin/lllm of the bundle
+app/smoke.jl           julia --project=. app/smoke.jl <bundle>/bin/lllm
+app/measure.jl         cold-start timings of a given `lllm`
+```
+
+- `lLLMApp.command(args) -> Int` is `app/lllm.jl` with Metal.jl in the
+  image: for `serve` it claims standard output first (`lLLM._claim_stdout`);
+  `--device cpu` never calls Metal.jl; `--device auto` with
+  `Metal.functional()` false appends `--device cpu` to the arguments after
+  a warning; `--device metal` then prints a message and returns 1. `models`
+  and `--version` leave standard output alone. `julia_main` calls
+  `command(ARGS)` and turns an uncaught error into exit code 1.
+- `build.jl` calls `PackageCompiler.create_app` with `incremental = false`,
+  `filter_stdlibs = true`, the precompile file, and the executable named
+  `lllm-bin` (the `executables` keyword); then copies `launcher.sh` to
+  `bin/lllm` and the repository's `LICENSE`, when there is one, to
+  `share/licenses/lLLM`. Output: `<dir>/lllm/{bin,lib,libexec,share}`.
+- `launcher.sh` follows symbolic links, sets `JULIA_NUM_THREADS` to
+  `${LLLM_THREADS:-2},1` and `exec`s `lllm-bin` beside it. The executable
+  adds its own `share/julia` to `JULIA_DEPOT_PATH` and `JULIA_LOAD_PATH`
+  (PackageCompiler's launcher); values that are already set are kept in
+  front, so a parent that sets both (sLLM) does no harm.
+- The precompile run needs no model and no network. It makes its models
+  with `write_model` (random weights, the tiny tokenizer of
+  `test/fixtures`), drives `lLLM.main` through pipes, and replaces the
+  logits of a model made for the purpose by a script for the reasoning and
+  tool-call turns (`Scripted`, in the file). The GPU part is optional: it
+  is skipped without `Metal.functional()` or with `LLLM_PRECOMPILE_GPU=0`,
+  and an error in it is printed and does not fail the build. At the end
+  `lLLMMetalExt.KERNELS` is emptied: it holds the launched kernels with
+  the pipeline objects of the build process, which must not be in the
+  image (the kernels' compiled code stays, in Metal.jl's own caches).
+- Nothing that depends on the machine of the build is kept: no model is
+  loaded at load time and none is held in a global; the scratch directory
+  of the precompile run is removed.
+- Tests: `app/smoke.jl` (a bundle, no GPU, no model);
+  `test/live_serve.jl` and `test/live_serve_connect.jl` take the command
+  from `LLLM_BIN` (default `bin/lllm`).

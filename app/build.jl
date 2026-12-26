@@ -11,11 +11,18 @@ dir  = @__DIR__
 root = abspath(isempty(ARGS) ? joinpath(dir, "build") : ARGS[1])
 out  = joinpath(root, "lllm")
 
+# PackageCompiler's default for arm64 is "generic", which made the decode
+# rate at long context 6 % lower than `bin/lllm` (docs/measurements.md,
+# section 9). The oldest Apple silicon core is the target, so that the
+# bundle runs on every Mac that has a GPU Metal.jl supports.
+cpu_target = get(ENV, "LLLM_CPU_TARGET", "apple-m1")
+
 seconds = @elapsed create_app(
     dir, out;
     executables = ["lllm-bin" => "julia_main"],
     precompile_execution_file = joinpath(dir, "precompile_app.jl"),
-    incremental = false, filter_stdlibs = true, force = true
+    incremental = false, filter_stdlibs = true, force = true,
+    cpu_target
 )
 
 launcher = joinpath(out, "bin", "lllm")
