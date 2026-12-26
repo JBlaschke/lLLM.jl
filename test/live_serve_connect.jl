@@ -6,7 +6,8 @@ Base.include(@__MODULE__, joinpath(@__DIR__, "serve_helpers.jl"))
 using Sockets
 
 const ROOT = dirname(@__DIR__)
-const BIN  = joinpath(ROOT, "bin", "lllm")
+# LLLM_BIN: another `lllm`, such as the bundle of app/build.jl
+const BIN  = get(ENV, "LLLM_BIN", joinpath(ROOT, "bin", "lllm"))
 const NAME = "Qwen/Qwen3-0.6B"
 
 function spawn(path, errfile)
@@ -39,7 +40,7 @@ function first_piece(c, id)
     return took
 end
 
-if !isfile(joinpath(ROOT, "app", "Manifest.toml"))
+if !haskey(ENV, "LLLM_BIN") && !isfile(joinpath(ROOT, "app", "Manifest.toml"))
     @info "live_serve_connect skipped: app/ is not instantiated"
 elseif model_dir(NAME) === nothing
     @info "live_serve_connect skipped: $NAME is not in the cache"

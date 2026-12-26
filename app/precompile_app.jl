@@ -102,6 +102,7 @@ end
 
 mutable struct Scripted
     inner::Any
+    config::ModelConfig
     script::Vector{Int32}
     step::Int
 end
@@ -150,7 +151,10 @@ function cpu_part()
     stop!(c)
     note("serve on a model directory: text, status, cancel, release, shutdown")
 
-    model  = Scripted(load_model(dir), Int32[], 0)
+    model  = begin
+        inner = load_model(dir)
+        Scripted(inner, inner.config, Int32[], 0)
+    end
     loader = (native, device) -> (model, tokenizer)
     c = start_serve("--device", "cpu"; loader)
     wait_for(l -> get(l, "event", "") == "ready", c)
@@ -163,7 +167,11 @@ function cpu_part()
         )
     )]
     model.script = encode(tokenizer, "<think>\nI think.\n</think>\n\nHello.<|im_end|>")
-    ask(c, generate("r1", "scripted", [user("Hi")]; max_tokens = 64, session = "x"))
+    lines = ask(c, generate(
+        "r1", "scripted", [user("Hi")]; max_tokens = 64, session = "x"
+    ))
+    any(l -> l["event"] == "reasoning", lines) ||
+        error("precompile: the scripted reasoning was not seen")
     model.script = encode(tokenizer,
         "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>"
     )
@@ -247,3 +255,14 @@ finally
     rm(SCRATCH; recursive = true, force = true)
 end
 println("precompile: covered ", length(covered), " steps")
+
+# The launched kernels are kept by lLLMMetalExt in `KERNELS`, with the
+# pipeline objects of this process; those must not go into the image.
+let ext = Base.get_extension(lLLM, :lLLMMetalExt)
+    ext === nothing && error("precompile: lLLMMetalExt is not loaded")
+    for ((f, types), _) in ext.KERNELS
+        vals = [string(t)[5:end - 1] for t in types.parameters if t <: Val]
+        println("precompile: kernel ", f, " ", join(vals, " "))
+    end
+    empty!(ext.KERNELS)
+end

@@ -5,12 +5,13 @@
 Base.include(@__MODULE__, joinpath(@__DIR__, "serve_helpers.jl"))
 
 const ROOT = dirname(@__DIR__)
-const BIN  = joinpath(ROOT, "bin", "lllm")
+# LLLM_BIN: another `lllm`, such as the bundle of app/build.jl
+const BIN  = get(ENV, "LLLM_BIN", joinpath(ROOT, "bin", "lllm"))
 const NAME = "Qwen/Qwen3-0.6B"
 
 tok_of(name) = load_tokenizer(model_dir(name))
 
-if !isfile(joinpath(ROOT, "app", "Manifest.toml"))
+if !haskey(ENV, "LLLM_BIN") && !isfile(joinpath(ROOT, "app", "Manifest.toml"))
     @info "live_serve skipped: app/ is not instantiated"
 elseif model_dir(NAME) === nothing
     @info "live_serve skipped: $NAME is not in the cache"
