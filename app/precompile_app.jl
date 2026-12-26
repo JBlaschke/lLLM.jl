@@ -132,6 +132,8 @@ function cpu_part()
     lLLM.main(["models", "--json", "--models-dir", empty]; output = buf)
     lLLM.main(["models", "--models-dir", empty]; output = buf)
     lLLM.main(["--help"]; output = buf)
+    lLLMApp.command(["--version"])
+    lLLMApp.command(["models", "--json", "--models-dir", empty])
     note("--version, models")
 
     c = start_serve("--device", "cpu", "--models-dir", empty)
@@ -217,6 +219,9 @@ function long_prompt(tokenizer, n)
 end
 
 function gpu_part()
+    if get(ENV, "LLLM_PRECOMPILE_GPU", "1") == "0"
+        return note("LLLM_PRECOMPILE_GPU=0: GPU part skipped")
+    end
     Metal.functional() || return note("no working GPU: GPU part skipped")
     tokenizer = load_tokenizer(TOKENS)
     long      = long_prompt(tokenizer, 1100)

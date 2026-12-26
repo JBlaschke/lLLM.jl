@@ -21,6 +21,13 @@ launcher = joinpath(out, "bin", "lllm")
 cp(joinpath(dir, "launcher.sh"), launcher; force = true)
 chmod(launcher, 0o755)
 
+# the licence of lLLM, when the repository has one
+license = joinpath(dirname(dir), "LICENSE")
+if isfile(license)
+    mkpath(joinpath(out, "share", "licenses"))
+    cp(license, joinpath(out, "share", "licenses", "lLLM"); force = true)
+end
+
 mib = parse(Int, split(read(`du -sk $out`, String))[1]) / 1024
 println("built ", out)
 println("time ", round(seconds; digits = 0), " s, size ", round(mib; digits = 0), " MiB")
