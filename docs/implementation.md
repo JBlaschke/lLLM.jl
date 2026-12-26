@@ -509,3 +509,162 @@ above:
   time to the first piece is in the report); the process ends on
   `shutdown` with exit code 0, and on SIGTERM.
 
+
+## Wave 6 (milestone 7: a compiled `lllm`)
+
+### Unit `app`: `lllm` built with PackageCompiler, and its workflows
+
+Read `docs/measurements.md`, section 4 (Metal.jl in a compiled
+application: what works, what a missed kernel costs), `bench/app_probe/`
+(the build that section describes), `app/lllm.jl`, `bin/lllm`,
+`src/serve/main.jl`, and section 7 of `docs/protocol.md` first. The
+command line and the protocol do not change: the compiled `lllm` is the
+same command, started faster and usable on a Mac without Julia.
+
+Owns: `app/` (all of it, `app/Project.toml` included: it becomes a
+package with the dependencies it has now, lLLM and Metal, and no
+others), `.github/workflows/`, a new `docs/app.md`, a new section 18 of
+`docs/architecture.md`, a new section 9 of `docs/measurements.md`, the
+entry for milestone 7 in `docs/plan.md`, and `.gitignore`. May change
+`bin/lllm`, `test/live_serve*.jl` and `test/serve_helpers.jl` as little
+as the work needs. PackageCompiler is a dependency of the build
+environment only (`app/builder/Project.toml`), never of lLLM or of the
+app package. No other new dependency, Comonicon included: the command
+line is `lLLM.main`.
+
+Layout (rename if something forces it, and say so):
+
+```
+app/
+    Project.toml         package lLLMApp: lLLM (path ".."), Metal
+    src/lLLMApp.jl       julia_main()::Cint
+    lllm.jl              as now: what bin/lllm runs from a checkout
+    precompile_app.jl    the precompile run
+    build.jl             the build
+    builder/Project.toml PackageCompiler
+    launcher.sh          becomes bin/lllm of the bundle
+    smoke.jl             checks a built bundle
+    build/               output, ignored by git
+```
+
+What to build:
+
+- `julia --project=app/builder app/build.jl [<output dir>]` writes the
+  relocatable bundle `<output dir>/lllm` (default `app/build/lllm`) with
+  `PackageCompiler.create_app` (`incremental = false`, `filter_stdlibs =
+  true`, as the probe). It prints the size and what the precompile run
+  covered.
+- `lLLMApp.julia_main` does what `app/lllm.jl` does, with Metal.jl in
+  the image. Standard output still belongs to the protocol of `serve`:
+  claim it first, and check that nothing which Metal.jl or the runtime
+  prints while the image loads reaches it. `--device auto` on a machine
+  where `Metal.functional()` is false uses the CPU after a warning,
+  `metal` exits 1, `cpu` never touches the GPU.
+- Threads. `serve` needs its interactive thread (`bin/lllm` runs `-t
+  2,1`), and a PackageCompiler application starts with one thread
+  unless `JULIA_NUM_THREADS` says otherwise. The bundle's `bin/lllm` is
+  therefore a small shell script (`app/launcher.sh`) beside the real
+  executable: it follows symbolic links as `bin/lllm` of the checkout
+  does, sets `JULIA_NUM_THREADS` to `${LLLM_THREADS:-2},1` and `exec`s
+  the executable. Check with `status` during a generation that the
+  threads are there. If you find a way to give the executable its
+  default without a script and without a second start, take it and say
+  so.
+- The precompile run (`app/precompile_app.jl`) needs no downloaded model
+  and no network: a build on a GitHub runner has neither. It drives
+  `lLLM.main` as a client would (`--version`, `models --json`, and a
+  `serve` conversation through pipes with a text turn, a reasoning turn,
+  a tool call and its continuation, `status`, `cancel`, `release`,
+  `shutdown`) on a model it makes or takes from `test/fixtures/` (the
+  bundle does not contain it; say in `docs/app.md` what the build reads).
+  On the CPU always. On the GPU when `Metal.functional()` and the
+  kernels run; a GPU that is absent or fails (a runner's paravirtual
+  device may) must not fail the build: catch, say so in the build
+  output, go on with the CPU part. The kernels are specialised on the
+  model's shapes (`Val` parameters: head dimension, heads per key-value
+  head, and others; read `ext/lLLMMetalExt/`), so the fixture model's
+  kernels are not Qwen3's. Find out which kernel specialisations
+  Qwen3-0.6B and Qwen3-4B use for prefill and decode, short and long
+  context (the split attention starts at 1024 tokens), and have the
+  precompile run compile those, with a model made for the purpose
+  (random weights, real shapes where the types depend on them, few
+  layers, small). Measure what that gains (below); if it gains nothing
+  measurable, leave it out and say so.
+- Nothing of the build machine's models may get into the bundle: no
+  model is loaded at module load time or kept in a global. Check the
+  bundle's size against the probe's (about 1 GB) and look for a
+  `safetensors` header or the fixture's tensor names in `sys.dylib`.
+- `julia --project=. app/smoke.jl <path to bundle>/bin/lllm` checks a
+  bundle without a GPU and without a downloaded model: `--version`,
+  `models --json` on an empty directory, a wrong command line (exit code
+  2), and a `serve --device cpu` conversation on a fixture model given
+  as a directory path, every line of standard output one JSON object,
+  exit code 0 after `shutdown`. It runs from a directory other than the
+  repository and with `HOME` and `JULIA_DEPOT_PATH` pointing at empty
+  directories, and it checks that they are still empty.
+- `test/live_serve.jl` and `test/live_serve_connect.jl` take the command
+  from `LLLM_BIN` when set (default `bin/lllm` of the checkout), so that
+  the same tests run against a bundle.
+- `.github/workflows/ci.yml`: the offline suite on Linux and macOS, on
+  Julia 1.11 and on the current release, for pushes to `main` and pull
+  requests.
+- `.github/workflows/release.yml`: on a tag `v*` and by hand
+  (`workflow_dispatch`). One job on an Apple silicon runner (the label
+  from the repository variable `LLLM_RELEASE_RUNNER`, default
+  `macos-latest`): Julia 1.13, instantiate, build, `app/smoke.jl`,
+  `lllm-macos-aarch64.tar.gz` with a `.sha256` file, uploaded as a
+  workflow artifact, and attached to the GitHub release when the run is
+  for a tag. The tag must equal `v` plus the version in `Project.toml`;
+  fail early if not. Follow `sllm-release.yml` of sLLM
+  (`~/EIT-GBI/gbi-agent-harness/.github/workflows/`, read only) for the
+  actions and their versions. lLLM has no remote yet, so the workflows
+  cannot be run: check their syntax (`actionlint` if it is installed,
+  else parse the YAML), run each `run:` step's commands by hand in the
+  worktree where that is possible, and write at the top of each file
+  what was and was not checked, as that file does. Say in the file what
+  is known about memory (the standard macOS runner has 7 GB; measure
+  what this build needs) and about the runner's GPU (paravirtual; the
+  build must pass without it).
+- `docs/app.md`, for a user: build from source; install from a release
+  (unpack, link `lllm/bin/lllm` into the `PATH`, the quarantine
+  attribute of a downloaded archive and how to remove it, no Julia
+  needed); where models are looked for; `LLLM_THREADS`; use with sLLM
+  (`command` in `[backends.local]`); how a release is made (version in
+  `Project.toml`, tag, what the workflow does); what is not done
+  (signing with a Developer ID and notarisation, other platforms).
+
+Not in this unit: a command to download a model, code signing with a
+Developer ID, a Linux or Intel build, changes to the protocol, to `src/`
+(report what you would need) or to sLLM.
+
+Safety: the user's `sllm serve` on port 8484 and the `lllm` it started
+are in use, also by you (you run through that server): never stop,
+signal or restart them, and do not write to `~/.local/bin`,
+`~/.config/sllm` or `~/.local/state/sllm`. One build at a time (a build
+needs about 10 GB of memory; look at `memory_pressure` first). GPU work
+on Qwen3-0.6B; one run on the 4B for the measurement, only when
+`pgrep -fl "lllm"` shows no other `lllm` with a model loaded, and stop
+above 16 GB of GPU memory. `pgrep -fl "lllm|julia"` before you finish:
+no process of yours is left. Builds go to `app/build/` or to the scratch
+directory, and builds you do not need any more are deleted (1 GB each).
+
+Acceptance:
+
+- the bundle builds from a clean worktree with the two commands of
+  `docs/app.md`; build time, peak resident memory (`/usr/bin/time -l`)
+  and size are in the measurements;
+- `app/smoke.jl` passes on it, also after the bundle is moved, and
+  through a symbolic link to `bin/lllm`;
+- `LLLM_BIN=<bundle>/bin/lllm LLLM_LIVE=1 julia --project=. test/runtests.jl live_serve`
+  passes (the GPU, Qwen3-0.6B), as it does for `bin/lllm`;
+- started by a compiled Julia application's environment (the test of
+  `live_serve.jl` for it), the bundle works;
+- measured, bundle against `bin/lllm` of the checkout, same machine and
+  minutes, `uptime` beside: `--version` and `models --json` wall time;
+  `serve` to `ready`; a first `generate` on Qwen3-0.6B to its first
+  piece and to its end, short prompt and a prompt above 1024 tokens;
+  the same on the 4B once; decode rate after that (it must be the
+  same); and the first `generate` with and without the kernels in the
+  precompile run, if you built both;
+- the offline suite passes (13101 pass and 3 broken before this unit),
+  in well under a minute; `test_metal` and `live_metal` still pass.
