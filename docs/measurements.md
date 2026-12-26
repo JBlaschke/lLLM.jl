@@ -1075,3 +1075,19 @@ checks of 1 GB of new files); later starts take 0.4 s.
 Not checked: a Mac without a working GPU (`--device auto` and `metal`
 are tested with `Metal.functional` replaced, not on such a Mac), and the
 workflows on GitHub.
+
+The short-prompt decode rate of `bin/lllm` in the table (117 to 122 tok/s)
+is below its rate at 1119 tokens. The short prompt is the first request of
+the process, so the likely cause is kernels compiled during those first
+tokens; not looked into.
+
+Run again after the merge into `main`, by the reviewer (13:09 to 13:15,
+load averages 2.7 to 4.5): the build took 150 s and 14.8 GB; `app/smoke.jl`
+24 of 24; with `LLLM_BIN` set to a moved copy reached through a symbolic
+link, `live_serve` 50 of 50 and `live_serve_connect` 14 of 14. The first
+start of that copy was slow, as above: `ready` came at once, but a request
+sent with it had not started after 7 s; at the second start the first
+piece came 1.8 s after the start of the process. Qwen3-4B on the copy, one
+run: `ready` after 0.42 s, first piece of a 15-token prompt after 1.1 s
+(weights in the file cache; 3.6 s on the run before it), decode 35.8 tok/s
+after 1119 tokens. Nothing was written to standard error in these runs.

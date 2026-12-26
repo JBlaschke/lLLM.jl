@@ -4,7 +4,8 @@ lLLM runs open-weight LLMs on an Apple silicon Mac in pure Julia. Read
 `docs/architecture.md` before changing code: it holds the contracts
 between files (conventions, types, function signatures). Code and that
 document change together. `docs/plan.md` is the roadmap and
-`docs/implementation.md` the current work units.
+`docs/implementation.md` the current work units. `docs/guide.md` and
+`docs/app.md` are for users: keep them true when behaviour changes.
 
 ## Rules
 

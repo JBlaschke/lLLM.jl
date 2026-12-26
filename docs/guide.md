@@ -54,12 +54,20 @@ by a symbolic link (the script follows links back to the checkout):
 ln -s "$PWD/bin/lllm" ~/.local/bin/lllm
 ```
 
-Two environment variables change how it starts:
+Two environment variables change how `bin/lllm` starts:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `LLLM_THREADS` | `2` | Julia threads for the work. One more, interactive, thread is always added: it keeps `status` and `cancel` answered while a model generates. |
 | `LLLM_JULIA` | `julia` | The Julia executable to run. |
+
+### The compiled `lllm`
+
+`lllm` can be built as a self-contained directory, with Julia, lLLM and
+Metal.jl inside: the same command, for a Mac without Julia, and much
+quicker to start (section 7). `docs/app.md` says how to build it, how to
+install it from a release, and how a release is made. It takes
+`LLLM_THREADS` as well.
 
 ## 3. Models
 
@@ -358,6 +366,10 @@ Measured on an M4 Max with 36 GB that was doing other work as well;
   system prompt and tools) took 21 to 23 s on Qwen3-4B with the model
   loaded, and about 32 s when `lllm` had to be started for it. Later
   turns of the same conversation run only what is new: 4.5 to 6 s.
+- **The compiled `lllm` starts faster.** It is ready in 0.4 s, and has
+  the GPU kernels compiled already: the first short answer of a new
+  process on Qwen3-0.6B came after 0.9 s, against 6.9 s for `bin/lllm`.
+  Once running, the two are equally fast.
 - **Memory grows with the conversations.** Each has its own cache; three
   agent conversations of about 5600 tokens on Qwen3-4B came to 15.3 GB on
   the GPU. `--memory-gb` bounds the caches, not the weights.

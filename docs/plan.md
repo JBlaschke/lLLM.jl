@@ -6,7 +6,8 @@ is a library first, and it plugs into sLLM.jl as a third backend next to
 `claude` and `codex`, so that `sllm serve` offers local models through
 the same OpenAI and Anthropic endpoints.
 
-Status: milestones 0 to 3b are done (section 4); milestone 4 is next
+Status: milestones 0 to 3b are done (section 4), and of milestone 7 the
+compiled `lllm` and the documentation for users; milestone 4 is next
 and waits for decision 3 of section 7. The contracts between files are in
 `docs/architecture.md`, the work units in `docs/implementation.md`.
 
@@ -335,7 +336,8 @@ image, built by `app/build.jl`, released by `.github/workflows/release.yml`;
 it starts in 0.4 s instead of 0.75 s, is ready for requests in 0.4 s
 instead of 2.5 s, and the first generation of a process takes 0.9 s instead
 of 6.9 s (`docs/app.md`, section 9 of the measurements). The workflows have
-not run on GitHub. *Left:* a command to download a model, signing and
+not run on GitHub. *Documentation for users (done):* `README.md` and
+`docs/guide.md`. *Left:* a command to download a model, signing and
 notarisation, other platforms.
 
 Milestone 3 comes before 4 so that the whole path, from opencode to the

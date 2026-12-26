@@ -64,11 +64,15 @@ bin/lllm models
 bin/lllm serve
 ```
 
+`lllm` can also be built as a self-contained application that needs no
+Julia and starts in half a second: [`docs/app.md`](docs/app.md).
+
 ## Documentation
 
 | Document | What it is for |
 |---|---|
 | [`docs/guide.md`](docs/guide.md) | Using lLLM: installing, models, the library, the `lllm` command, sLLM, what to expect, what to do when something fails |
+| [`docs/app.md`](docs/app.md) | The compiled `lllm`: installing it from a release, building it, how a release is made |
 | [`docs/protocol.md`](docs/protocol.md) | The JSON lines that `lllm serve` speaks, for writing a client |
 | [`docs/architecture.md`](docs/architecture.md) | How the code is laid out and the contracts between its files |
 | [`docs/measurements.md`](docs/measurements.md) | Every speed and memory number, with how it was measured |
