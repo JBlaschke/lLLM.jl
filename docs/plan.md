@@ -329,9 +329,14 @@ an agent are the same in every conversation), the memory budget.
 Optionally speculative decoding.
 
 **7. Packaging.** Not in the `sllm` executable (milestone 3b, which also
-did `sllm doctor` and the live tests). What is left: documentation for
-users, a command to download a model, and possibly a compiled `lllm`:
-today `bin/lllm` is a script that needs Julia and this checkout.
+did `sllm doctor` and the live tests). *Compiled `lllm` (done, unit
+`app`):* a PackageCompiler bundle with Metal.jl and the GPU kernels in the
+image, built by `app/build.jl`, released by `.github/workflows/release.yml`;
+it starts in 0.4 s instead of 0.75 s, is ready for requests in 0.4 s
+instead of 2.5 s, and the first generation of a process takes 0.9 s instead
+of 6.9 s (`docs/app.md`, section 9 of the measurements). The workflows have
+not run on GitHub. *Left:* a command to download a model, signing and
+notarisation, other platforms.
 
 Milestone 3 comes before 4 so that the whole path, from opencode to the
 GPU, exists early with a small model, and later work is measured in use.

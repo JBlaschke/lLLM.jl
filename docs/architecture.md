@@ -1002,6 +1002,7 @@ app/measure.jl         cold-start timings of a given `lllm`
   `lllm-bin` (the `executables` keyword); then copies `launcher.sh` to
   `bin/lllm` and the repository's `LICENSE`, when there is one, to
   `share/licenses/lLLM`. Output: `<dir>/lllm/{bin,lib,libexec,share}`.
+  The CPU target is `apple-m1` (`LLLM_CPU_TARGET` overrides it).
 - `launcher.sh` follows symbolic links, sets `JULIA_NUM_THREADS` to
   `${LLLM_THREADS:-2},1` and `exec`s `lllm-bin` beside it. The executable
   adds its own `share/julia` to `JULIA_DEPOT_PATH` and `JULIA_LOAD_PATH`

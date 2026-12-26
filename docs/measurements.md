@@ -992,3 +992,88 @@ own `share/julia`, and the `julia` that `bin/lllm` starts then has no
 packages (`Package lLLM not found`). `bin/lllm` unsets the two when they
 are equal (`120b7c4`). Everything before this subsection ran `sllm` from
 source, where the variables are not set.
+
+## 9. The compiled `lllm` (`app/`, `app/measure.jl`)
+
+Date: 26 December 2026, 11:30 to 13:10, an M4 Max Mac shared with other
+users: load averages 3 to 7 (`uptime` is printed beside every run by
+`app/measure.jl`). Julia 1.13.5, Metal.jl 1.13.0, PackageCompiler 2.4.7.
+Qwen3-0.6B and Qwen3-4B (bfloat16), greedy decoding. `bin/lllm` is the
+script of a checkout; "bundle" is `app/build/lllm/bin/lllm`. Each cell is
+the range of 3 to 6 runs of a fresh process (4B: one run each); the
+`lllm` started alone, no other model loaded.
+
+### The build
+
+| build | time | resident memory (max) | size |
+|---|---|---|---|
+| with GPU kernels, CPU target `generic` | 150 s | 14.0 to 14.7 GB | 1006 MiB |
+| the same from a fresh clone (`Pkg.instantiate` of the builder done) | 257 s | 16.9 GB | 1006 MiB |
+| without GPU kernels (`LLLM_PRECOMPILE_GPU=0`) | 125 s | 14.6 GB | 1002 MiB |
+| with `JULIA_IMAGE_THREADS=1` | 328 s | 14.1 GB | 1002 MiB |
+| CPU target `apple-m1` (the build kept) | 152 s | 13.8 GB | 1006 MiB |
+| `apple-m1` with a CPU target list of PackageCompiler's multi-target | 449 s | 12.9 GB | 1006 MiB |
+
+Memory is `/usr/bin/time -l`'s maximum resident set size. The probe of
+section 4 said 9 to 10 GB; this build, which also runs two GPU models in
+the precompile run, needs 14 to 17 GB. A standard GitHub runner for Apple
+silicon has 7 GB (GitHub's documentation); whether the build passes there
+is not measured on a runner. The build needs no GPU to pass.
+
+### What the image holds
+
+`app/precompile_app.jl` runs the serve conversations on the CPU and, with
+a GPU, two random-weight models of the real shapes (head dimension 128,
+16 heads over 8 and 32 over 8) with a short prompt and one above 1024
+tokens. The kernel specialisations this launched, 14 in all: `add`,
+`store`, `swiglu`, `rope`, `attention_merge` (no parameters),
+`attention_kernel!` (16 4 128, decode below 1024 positions),
+`attention_block_kernel!` (4 128), `attention_mma_kernel!` (16),
+`attention_split_kernel!` (group 2 and group 4, 16 4 128),
+`gemv_kernel!` (bf16, 4), `embed_kernel!` (bf16), `rmsnorm_kernel!` (1 and
+4). Qwen3-0.6B and Qwen3-4B, each with a short and a 1301-token prompt, launch
+only kernels from this set (checked by launching them and comparing).
+The image contains no weights or fixture tensors (`sys.dylib` searched for
+tensor names and safetensors headers: only the code that handles them).
+
+### Timings (Qwen3-0.6B, apple-m1 build)
+
+| | `bin/lllm` | bundle |
+|---|---|---|
+| `--version` | 0.75 s | 0.39 to 0.44 s |
+| `models --json` | 0.86 to 0.90 s | 0.43 to 0.44 s |
+| until `ready` | 2.5 to 2.8 s | 0.38 to 0.40 s |
+| 15-token prompt: first piece | 6.8 to 7.1 s | 0.85 to 1.02 s |
+| 1119-token prompt: first piece | 0.57 to 0.59 s | 0.40 to 0.43 s |
+| second request, first piece | 0.09 s | 0.02 s |
+| decode, 1119-token prompt | 148 to 151 tok/s | 144 to 149 tok/s |
+| decode, short prompt | 117 to 122 tok/s | 154 to 157 tok/s |
+
+Qwen3-4B, one run each: until `ready` 2.5 s against 0.4 s; 15-token
+prompt, first piece 7.0 s against 3.4 s; 1119-token prompt, first piece
+1.36 s against 1.19 s; decode 35.8 against 35.3 tok/s (load average 4.5).
+The first generation of the 4B also loads the weights, which is most of its
+3.4 s.
+
+### Kernels in the image, and the CPU target
+
+First piece of a 15-token prompt, 0.6B: 0.85 to 1.0 s with the kernels
+compiled into the image, 2.8 to 3.9 s without them (build with
+`LLLM_PRECOMPILE_GPU=0`, 3 runs, generic target): 2 to 3 s saved per
+process, about 0.2 s per specialisation. Decode at 1119 tokens: 141 to
+144 tok/s with the `generic` target, 144 to 150 with `apple-m1`, 148 to 151
+for the checkout; that is why the build uses `apple-m1`. A build with the
+multi-target list ran as fast as the single target and took three times
+as long; not kept.
+
+### Checks
+
+`app/smoke.jl` 24 of 24 on the bundle also when it was moved, started
+through a symbolic link, and with an empty `HOME` and `JULIA_DEPOT_PATH`;
+`test/live_serve.jl` 50 of 50 with `LLLM_BIN` set to the bundle (also
+through a link and to `lllm-bin`), `test/live_serve_connect.jl` 14 of 14.
+A first start of a freshly unpacked bundle was slow once (25 s, system
+checks of 1 GB of new files); later starts take 0.4 s.
+Not checked: a Mac without a working GPU (`--device auto` and `metal`
+are tested with `Metal.functional` replaced, not on such a Mac), and the
+workflows on GitHub.

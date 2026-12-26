@@ -119,6 +119,10 @@ not fail the build: the output says "GPU part skipped" or "GPU part failed"
 and the image has no kernels, which costs a first generation about 2 s.
 `LLLM_PRECOMPILE_GPU=0` leaves the GPU part out on purpose.
 
+The image is compiled for the `apple-m1` CPU target (PackageCompiler's
+default on arm64 is `generic`, which was 6 % slower in decode at long
+context); `LLLM_CPU_TARGET` changes it.
+
 The command line of `lllm` is `lLLM.main`; `app/src/lLLMApp.jl` adds the
 choice of device. `--device auto` uses the CPU, after a warning, when
 `Metal.functional()` is false; `--device metal` then exits with code 1;
