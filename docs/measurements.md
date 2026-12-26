@@ -1012,7 +1012,7 @@ the range of 3 to 6 runs of a fresh process (4B: one run each); the
 | without GPU kernels (`LLLM_PRECOMPILE_GPU=0`) | 125 s | 14.6 GB | 1002 MiB |
 | with `JULIA_IMAGE_THREADS=1` | 328 s | 14.1 GB | 1002 MiB |
 | CPU target `apple-m1` (the build kept) | 152 s | 13.8 GB | 1006 MiB |
-| `apple-m1` with a CPU target list of PackageCompiler's multi-target | 449 s | 12.9 GB | 1006 MiB |
+| CPU target `apple-m1`, an earlier run while the machine was busier | 449 s | 12.9 GB | 1006 MiB |
 
 Memory is `/usr/bin/time -l`'s maximum resident set size. The probe of
 section 4 said 9 to 10 GB; this build, which also runs two GPU models in
@@ -1062,9 +1062,7 @@ compiled into the image, 2.8 to 3.9 s without them (build with
 `LLLM_PRECOMPILE_GPU=0`, 3 runs, generic target): 2 to 3 s saved per
 process, about 0.2 s per specialisation. Decode at 1119 tokens: 141 to
 144 tok/s with the `generic` target, 144 to 150 with `apple-m1`, 148 to 151
-for the checkout; that is why the build uses `apple-m1`. A build with the
-multi-target list ran as fast as the single target and took three times
-as long; not kept.
+for the checkout; that is why the build uses `apple-m1`.
 
 ### Checks
 
