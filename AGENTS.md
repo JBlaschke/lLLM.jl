@@ -10,8 +10,9 @@ document change together. `docs/plan.md` is the roadmap and
 
 - Pure Julia at run time. Dependencies of the core package are `JSON`
   and the standard library only. Metal.jl is a weak dependency (the
-  extension `ext/lLLMMetalExt.jl`), sLLM another. Do not add a
-  dependency without asking; do not edit `Project.toml` for one.
+  extension `ext/lLLMMetalExt/`). sLLM is not a dependency: it runs
+  `lllm` as a process (`docs/protocol.md`). Do not add a dependency
+  without asking; do not edit `Project.toml` for one.
 - All of `src/` is one module, `lLLM`. `src/lLLM.jl` only includes
   files; each file exports its own public names at its top.
 - Token ids are 0-based, as in the model files, everywhere outside

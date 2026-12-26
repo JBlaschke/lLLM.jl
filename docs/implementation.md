@@ -286,6 +286,11 @@ Acceptance:
 
 ### Unit `backend`: the sLLM provider (milestone 3)
 
+Removed after milestone 3b (wave 5): the extension, its tests and
+`test/env_sllm/` are gone, as are the weak dependency `sLLM` and the
+`LLLM_SLLM` switch of `test/runtests.jl`. What follows is the record of
+the unit as it was given.
+
 Owns: `ext/lLLMsLLMExt/`, `test/test_sllm_*.jl`, `test/live_sllm_*.jl`,
 `test/env_sllm/setup.jl`, section 16 of `docs/architecture.md`, and the
 changes in sLLM, which are made in a worktree of that repository on a

@@ -6,8 +6,8 @@ is a library first, and it plugs into sLLM.jl as a third backend next to
 `claude` and `codex`, so that `sllm serve` offers local models through
 the same OpenAI and Anthropic endpoints.
 
-Status: milestones 0 and 1 are in progress. Section 1 is measured;
-everything after it is the plan. The contracts between files are in
+Status: milestones 0 to 3b are done (section 4); milestone 4 is next
+and waits for decision 3 of section 7. The contracts between files are in
 `docs/architecture.md`, the work units in `docs/implementation.md`.
 
 ## 1. Is Julia possible? Yes
@@ -84,7 +84,8 @@ bfloat16 one, without a converted copy on disk or in memory.
   PackageCompiler and the settings of `sllm` works, also moved and
   without `~/.julia` (`docs/measurements.md`, section 4): same product
   rate, start in 0.35 s, about 0.5 GB larger. The Comonicon build of
-  `sllm` with lLLM in it has not been made.
+  `sllm` with lLLM in it has not been made, and since milestone 3b it
+  is not needed: lLLM runs as its own process.
 
 ### What exists already
 
@@ -138,6 +139,7 @@ lLLM.jl/
         model.jl            weights and layers as plain structs
         sampling.jl         temperature, top-k, top-p, min-p, seed
         generate.jl         a conversation's context; generation, stop
+        serve.jl, serve/    the server behind `lllm serve` (milestone 3b)
         constrain.jl        JSON schema -> token masks (milestone 5)
         engine.jl           one GPU task, queue, batching (milestone 6)
         quantize.jl         4-bit and 8-bit weights (milestone 4)
@@ -146,7 +148,7 @@ lLLM.jl/
                             and Julia kernels (fused norm, rotary
                             positions, attention over the cache,
                             quantized products)
-        lLLMsLLMExt.jl      the sLLM backend
+    app/  bin/              the `lllm` command and its environment
     test/  bench/  docs/
 ```
 
@@ -173,24 +175,25 @@ Principles:
 
 ### The sLLM backend
 
-`ext/lLLMsLLMExt.jl` loads when both packages are loaded. It defines
-`LocalBackend <: sLLM.AbstractBackend`, and registers it under the name
-`local` in `sLLM.BACKEND_CONSTRUCTORS`, which is already an open `Dict`.
-lLLM itself does not depend on sLLM.
+sLLM's `local` backend is part of sLLM, not of lLLM. It loads no model:
+it runs `lllm serve` as a process, or accepts one that the user started
+(`lllm serve --connect`), and talks to it in JSON lines
+(`docs/protocol.md`). lLLM does not depend on sLLM. Milestone 3 first
+had the backend as an extension of lLLM inside the sLLM process;
+milestone 3b replaced it and the extension is removed.
 
 | sLLM | lLLM |
 |---|---|
-| `open_session(b, spec)` | a token list and a cache; cheap, the model loads on the first `send!` |
-| `spec.history` | rendered with the chat template: native history, no transcript text |
-| `spec.tools`, `spec.system` | rendered by the template into the prompt |
-| `spec.effort` | thinking on or off (and a budget) for models that have it |
-| `send!` in `:idle` / `:awaiting_tools` | append the new turn's tokens to the cache, generate |
-| `TextDelta`, `ReasoningDelta`, `ToolCall*` | from the stream parser (`<think>`, `<tool_call>`) |
+| `open_session(b, spec)` | nothing: a session is a name, and the model loads on the first `generate` |
+| `spec.system`, `spec.history`, `spec.tools` | sent whole with every `generate`; rendered with the chat template |
+| `spec.effort` | thinking on or off (`minimal` turns it off) |
+| `send!` in `:idle` / `:awaiting_tools` | one `generate`; the session's cache holds the common prefix, so only the new tokens are computed |
+| `TextDelta`, `ReasoningDelta`, `ToolCall*` | lines of the stream, from the stream parser (`<think>`, `<tool_call>`) |
 | `MessageEnd(:tool_use)` | the parser saw calls; status `:awaiting_tools` |
 | `Usage` | exact; `cache_read_tokens` are the tokens already in the cache |
-| `interrupt!`, `close` | checked between tokens; frees the cache |
-| `check(b)` | `Metal.functional()`, Metal.jl version, memory; `logged_in = nothing` |
-| `list_models(b)` | the models in the store, as `local/<name>` |
+| `interrupt!`, `close` | `cancel`, checked between tokens; `release` frees the cache |
+| `check(b)` | `lllm --version`, and who listens on the socket |
+| `list_models(b)` | `models` (or `lllm models --json`), as `local/<org>/<name>` |
 
 sLLM's suspended sessions fit a local model well: a session that waits
 for tool results keeps its cache, so the next request of an agent loop
@@ -201,37 +204,20 @@ Unlike the CLIs, this backend can enforce the turn options: `stop` and
 `max_output_tokens` exactly, `tool_choice` and `response_schema` through
 constrained decoding (milestone 5).
 
-Changes sLLM needs (small; each with tests and `architecture.md`):
+The conversations are sLLM's; the weights, the GPU and the KV caches are
+lLLM's. The caches have a budget (`memory_gb`): beyond it the least
+recently used session that is not running loses its cache, and the next
+request for it prefills the conversation again.
 
-1. `_parse_backends` requires `command` for every enabled backend but
-   `mock`. A backend without a CLI must be exempt.
-2. Sampling settings never reach a backend (`turn_options` drops
-   `temperature`; `top_p` and `seed` are not parsed). `TurnOptions` gains
-   them; the CLI backends go on ignoring them.
-3. Say in `architecture.md` that `BACKEND_CONSTRUCTORS` is the extension
-   point (or add a `register_backend!`).
-4. `app/Project.toml` gains lLLM so that the compiled `sllm` has the
-   backend, if milestone 0 shows that Metal.jl works there (decision 4).
-5. Each session holds a cache of up to several GB, and `sessions.max_live`
-   is 16. The backend keeps its own memory budget: beyond it, the least
-   recently used idle session loses its cache but keeps its tokens, and
-   recomputes when it is used again. No change in sLLM, but its
-   documentation should say so.
-
-Configuration, as it would look:
+Configuration in sLLM (all keys in its `docs/configuration.md`; the
+table alone turns the backend on):
 
 ```toml
 [backends.local]
-enabled      = true
-models_dir   = "~/.cache/lllm"     # or the Hugging Face cache
-memory_gb    = 24                  # weights + caches
-max_context  = 32768
-
-[[models]]
-id      = "qwen-local"
-backend = "local"
-model   = "Qwen/Qwen3-8B"
-context_window = 32768
+memory_gb         = 8        # the KV caches of all sessions
+max_context       = 32768
+idle_stop_seconds = 300      # stop an `lllm serve` that sLLM started
+autostart         = true     # false: only an `lllm serve --connect`
 ```
 
 ## 4. Milestones
@@ -278,8 +264,8 @@ run with a tool call completes on a 4B model. *Result*
 in a development environment, `sllm models`, `doctor` and `ask` work on
 the GPU, and `opencode run` against `sllm serve` read a file with its
 `read` tool and answered from it on Qwen3-4B, twice. The sLLM changes
-are on the branch `lllm-local-backend` of `gbi-agent-harness`, not
-merged. Not done here: lLLM in the compiled `sllm` (milestone 7). Found
+are merged there (`4441723`); the extension itself was replaced in
+milestone 3b and is removed. Found
 on the way: opencode's first request is about 6200 tokens and takes 50 s
 on the 4B, because prefill and decode both slow down with the length of
 the context; and a forward pass leaves its temporary GPU arrays to the
@@ -298,7 +284,7 @@ after 6000 tokens is still slower than after 180: 27 against 36 tok/s),
 and a prefix shared between conversations (a new conversation prefills
 the same system prompt and tools again).
 
-**3b. lLLM as a process (in work).** Decided with the user after
+**3b. lLLM as a process (done).** Decided with the user after
 milestone 3a: sLLM must not carry the weight of hosting models. The
 in-process extension of milestone 3 needs lLLM and Metal.jl inside the
 compiled `sllm`, which has never been built, and puts GPU faults into the
@@ -316,13 +302,18 @@ opencode runs on Qwen3-4B through the compiled `sllm` and a child it
 started, at the speed of section 7 of the measurements. Then the
 extension `ext/lLLMsLLMExt/`, its tests and `test/env_sllm` are removed.
 This settles decision 4 of section 7 (not in the executable) and takes
-the packaging part of milestone 7. State on 26 December 2026: both sides
-are written and work together with `sllm` run from source (sLLM branch
-`lllm-process-backend`; measurements, section 8): opencode on Qwen3-4B
-through a child, through an `lllm serve --connect`, and across a restart
-of `lllm`, at the speed of section 7. What is left is the merge of that
-branch and the build of `sllm`, which are the user's, and then the
-removal of the extension.
+the packaging part of milestone 7. *Result* (`docs/measurements.md`,
+section 8): sLLM's side is merged there (`fe87647`) and the user built
+`sllm` from it. Through that build and a child it started, opencode on
+Qwen3-4B read a file with its `read` tool and answered from it, three
+times of three, at the speed of `sllm` from source, which is that of
+section 7. With `sllm` from source the same worked through an `lllm
+serve --connect` and across a restart of `lllm`. The extension, its
+tests, `test/env_sllm` and the weak dependency `sLLM` are removed. Found
+on the way: a compiled Julia application gives its children its own load
+path and depot, which `bin/lllm` now drops. Open: `lllm serve` frees
+nothing on SIGTERM and prints Julia's backtrace; a turn that sLLM
+interrupts loses tool calls the client may have seen.
 
 **4. Quantized weights.** 8-bit and 4-bit, quantized by lLLM from
 safetensors and stored, or read from GGUF or MLX files (decision 3).
@@ -337,8 +328,10 @@ batching), a prefix cache across sessions (the system prompt and tools of
 an agent are the same in every conversation), the memory budget.
 Optionally speculative decoding.
 
-**7. Packaging.** In the `sllm` executable, `sllm doctor`, documentation,
-live tests.
+**7. Packaging.** Not in the `sllm` executable (milestone 3b, which also
+did `sllm doctor` and the live tests). What is left: documentation for
+users, a command to download a model, and possibly a compiled `lllm`:
+today `bin/lllm` is a script that needs Julia and this checkout.
 
 Milestone 3 comes before 4 so that the whole path, from opencode to the
 GPU, exists early with a small model, and later work is measured in use.
@@ -352,7 +345,7 @@ GPU, exists early with a small model, and later work is measured in use.
 | Disk space | this machine has 8.6 GB free: Qwen3-4B at 16 bits (8 GB) does not fit | free space before milestone 2; small models until then |
 | Memory | 36 GB shared with everything else; weights + caches must stay well below it | the backend's budget; one model loaded at a time at first |
 | Quality of small models | a 4B or 8B model calls tools far less reliably than Claude or GPT | constrained output; state it in the documentation; this is not a replacement for the subscription backends |
-| Metal.jl in a compiled app | the backend only under `julia --project` | milestone 0 probe; otherwise `sllm` without it, and a documented way to run from Julia |
+| Metal.jl in a compiled app | the backend only under `julia --project` | milestone 0 probe; settled in milestone 3b: `sllm` is without it, and `lllm` runs from Julia (`bin/lllm`) |
 | First-use latency | Julia compiles kernels in each new process: seconds before the first token | a precompile workload; measure in milestone 2 |
 | Model formats move | new models need new templates and layers | one architecture family; each model added with a parity test |
 
@@ -377,6 +370,8 @@ little if it has to be abandoned at the gate.
    but downloads the full 16-bit file), or read existing 4-bit files
    (GGUF has the widest choice and small downloads, and a more involved
    format). Proposed: decide after milestone 0, with the disk in mind.
-4. **In the `sllm` executable, or only as a Julia package?**
+4. **In the `sllm` executable, or only as a Julia package?** Decided in
+   milestone 3b: neither. lLLM is its own process, `lllm`, that sLLM
+   starts or accepts.
 5. **First target models.** Proposed Qwen3 (0.6B to develop, 4B and 8B
    to use). Any model you already have in mind changes milestone 1.

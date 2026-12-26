@@ -960,3 +960,35 @@ with SIGKILL, and section 2 of the protocol says that a client must not
 wait without a limit after SIGTERM. sLLM's `stop_process` already sends
 SIGKILL after two seconds. After the change (sLLM `fe87647`) the whole
 suite ran three times without a stall: 5410 pass in 6m04s to 6m05s each.
+
+### Through the compiled `sllm`
+
+Date: 26 December 2026, 11:47 to 11:50, load averages 2.7 to 3.8. lLLM
+`main` at `120b7c4`. sLLM at `fe87647`, merged and built by the user
+with PackageCompiler, `sllm serve` on port 8484 with `[backends.local]`
+alone in its configuration and `bin/lllm` on the `PATH`; the `lllm`
+child was one that this server had started 15 minutes before, with the
+4B loaded. The same `opencode run` as above, with the user's global
+opencode configuration (provider `sllm`). All three runs called `read`
+and gave the right answer. The server's log was not at hand, so the
+times are opencode's: the whole run, and the second request from its
+`step_start` to its `step_finish`.
+
+| run | first request: in, out | second request: in, from the cache, out | time | whole run |
+|---|---|---|---|---|
+| 1 | 6163, 482 | 44, 6646, 112 | 4.8 s | 31.0 s |
+| 2 | 6163, 446 | 44, 6610, 147 | 6.0 s | 31.3 s |
+| 3 | 6163, 303 | 44, 6467, 127 | 4.5 s | 24.5 s |
+
+The second requests take what they took with `sllm` from source (3.9 to
+7.2 s for 86 to 192 tokens). In run 3 the first `step_start` came 7.7 s
+after opencode was started and the first request ended 11.5 s later; how
+much of the 7.7 s is opencode and how much the prefill of 6163 tokens
+(6 s at the rate measured above) was not separated.
+
+Before these runs the compiled `sllm` did not find `lllm` at all: it
+gives its children `JULIA_LOAD_PATH` and `JULIA_DEPOT_PATH`, both its
+own `share/julia`, and the `julia` that `bin/lllm` starts then has no
+packages (`Package lLLM not found`). `bin/lllm` unsets the two when they
+are equal (`120b7c4`). Everything before this subsection ran `sllm` from
+source, where the variables are not set.

@@ -1,7 +1,6 @@
 # Environments are resolved locally, never committed.
 Manifest.toml
 Manifest-v*.toml
-test/env_sllm/Project.toml
 
 # Coverage output
 *.cov
