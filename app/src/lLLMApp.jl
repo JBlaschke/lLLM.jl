@@ -34,7 +34,7 @@ function command(args)
     if cmd !== nothing && cmd.name == "serve"
         proto = lLLM._claim_stdout()
         if cmd.device == "metal" && !_gpu_works()
-            println(stderr, "lllm: no working GPU (Metal.functional() is false)")
+            println(stderr, "lllm: no GPU: Metal.functional() is false")
             return 1
         end
         if cmd.device == "auto" && !_gpu_works()

@@ -5,7 +5,8 @@
 #
 # The CPU part always runs. The GPU part runs when Metal.functional() and
 # must not fail the build: a runner's paravirtual device may fail it.
-# What it covered is printed as "precompile: ...".
+# `LLLM_PRECOMPILE_GPU=0` leaves it out. What was covered is printed as
+# "precompile: ...".
 
 using lLLM
 using lLLM: JSON
@@ -17,9 +18,8 @@ include(joinpath(@__DIR__, "fixture.jl"))
 const ROOT    = dirname(@__DIR__)
 const TOKENS  = joinpath(ROOT, "test", "fixtures", "tiny-tokenizer")
 const SCRATCH = mktempdir()
-const covered = String[]
 
-note(what) = (push!(covered, what); println("precompile: ", what))
+note(what) = println("precompile: ", what)
 
 mutable struct Client
     input::Base.Pipe
@@ -29,12 +29,18 @@ mutable struct Client
     reader::Task
 end
 
+function pipe()
+    p = Base.Pipe()
+    Base.link_pipe!(
+        p; reader_supports_async = true, writer_supports_async = true
+    )
+    return p
+end
+
 # `lLLM.main(["serve", args...])` on two pipes
 function start_serve(args...; kwargs...)
-    requests = Base.Pipe()
-    answers  = Base.Pipe()
-    Base.link_pipe!(requests; reader_supports_async = true, writer_supports_async = true)
-    Base.link_pipe!(answers; reader_supports_async = true, writer_supports_async = true)
+    requests = pipe()
+    answers  = pipe()
     server = @async try
         lLLM.main(
             ["serve", args...];
@@ -66,6 +72,7 @@ function send(c::Client, obj)
 end
 
 terminal(l) = l["event"] in ("result", "end", "error")
+ready(c) = wait_for(l -> get(l, "event", "") == "ready", c)
 
 function ask(c::Client, obj; timeout = 300.0)
     send(c, obj)
@@ -107,6 +114,11 @@ mutable struct Scripted
     step::Int
 end
 
+function Scripted(dir)
+    inner = load_model(dir)
+    return Scripted(inner, inner.config, Int32[], 0)
+end
+
 lLLM.KVCache(m::Scripted; capacity = 4096) = KVCache(m.inner; capacity)
 
 function lLLM.forward!(m::Scripted, cache, tokens; kwargs...)
@@ -127,22 +139,27 @@ function cpu_part()
     dir       = write_model(joinpath(SCRATCH, "tiny"); tokenizer = TOKENS)
     empty     = mkpath(joinpath(SCRATCH, "empty"))
 
-    buf = IOBuffer()
-    lLLM.main(["--version"]; output = buf)
-    lLLM.main(["models", "--json", "--models-dir", empty]; output = buf)
-    lLLM.main(["models", "--models-dir", empty]; output = buf)
-    lLLM.main(["--help"]; output = buf)
     lLLMApp.command(["--version"])
     lLLMApp.command(["models", "--json", "--models-dir", empty])
-    note("--version, models")
+    buf = IOBuffer()
+    lLLM.main(["models", "--models-dir", empty]; output = buf)
+    lLLM.main(["--help"]; output = buf)
+    note("--version, models, help")
 
     c = start_serve("--device", "cpu", "--models-dir", empty)
-    wait_for(l -> get(l, "event", "") == "ready", c)
+    ready(c)
     ask(c, Dict("id" => "m", "op" => "models"))
-    ask(c, generate("t1", dir, [user("Hello")]; thinking = false, max_tokens = 8, session = "s"))
-    ask(c, generate("t2", dir, [user("Hello"), Dict(
-        "role" => "assistant", "content" => "Hi"
-    ), user("Again")]; max_tokens = 8, session = "s", seed = 1, temperature = 0.7, top_p = 0.9))
+    ask(c, generate(
+        "t1", dir, [user("Hello")];
+        thinking = false, max_tokens = 8, session = "s"
+    ))
+    ask(c, generate(
+        "t2", dir, [
+            user("Hello"), Dict("role" => "assistant", "content" => "Hi"),
+            user("Again")
+        ];
+        max_tokens = 8, session = "s", seed = 1, temperature = 0.7, top_p = 0.9
+    ))
     ask(c, Dict("id" => "st", "op" => "status"))
     send(c, generate("long", dir, [user("Count.")]; max_tokens = 200))
     wait_for(l -> get(l, "id", nothing) == "long" && l["event"] == "start", c)
@@ -153,67 +170,71 @@ function cpu_part()
     stop!(c)
     note("serve on a model directory: text, status, cancel, release, shutdown")
 
-    model  = begin
-        inner = load_model(dir)
-        Scripted(inner, inner.config, Int32[], 0)
-    end
+    model  = Scripted(dir)
     loader = (native, device) -> (model, tokenizer)
     c = start_serve("--device", "cpu"; loader)
-    wait_for(l -> get(l, "event", "") == "ready", c)
+    ready(c)
     tools = [Dict(
-        "name" => "get_weather", "description" => "Weather of a city",
-        "parameters" => Dict(
-            "type" => "object",
+        "name"        => "get_weather",
+        "description" => "Weather of a city",
+        "parameters"  => Dict(
+            "type"       => "object",
             "properties" => Dict("city" => Dict("type" => "string")),
-            "required" => ["city"]
+            "required"   => ["city"]
         )
     )]
-    model.script = encode(tokenizer, "<think>\nI think.\n</think>\n\nHello.<|im_end|>")
+    model.script = encode(
+        tokenizer, "<think>\nI think.\n</think>\n\nHello.<|im_end|>"
+    )
     lines = ask(c, generate(
         "r1", "scripted", [user("Hi")]; max_tokens = 64, session = "x"
     ))
     any(l -> l["event"] == "reasoning", lines) ||
         error("precompile: the scripted reasoning was not seen")
-    model.script = encode(tokenizer,
-        "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>"
+    model.script = encode(
+        tokenizer,
+        "<tool_call>\n{\"name\": \"get_weather\", " *
+        "\"arguments\": {\"city\": \"Paris\"}}\n</tool_call><|im_end|>"
     )
     lines = ask(c, generate(
         "c1", "scripted", [user("Weather in Paris?")];
         tools, thinking = false, max_tokens = 64, session = "y"
     ))
     call = findfirst(l -> l["event"] == "tool_call", lines)
-    call === nothing && error("precompile: the scripted tool call was not seen")
+    call === nothing && error("precompile: the scripted call was not seen")
+    id = lines[call]["call_id"]
     model.script = encode(tokenizer, "It is sunny.<|im_end|>")
-    ask(c, generate("c2", "scripted", [
-        user("Weather in Paris?"),
-        Dict(
-            "role" => "assistant", "content" => "",
-            "tool_calls" => [Dict(
-                "id" => lines[call]["call_id"], "name" => "get_weather",
-                "arguments" => "{\"city\": \"Paris\"}"
-            )]
-        ),
-        Dict(
-            "role" => "tool", "tool_call_id" => lines[call]["call_id"],
-            "name" => "get_weather", "content" => "Sunny"
-        )
-    ]; tools, thinking = false, max_tokens = 64, session = "y"))
+    ask(c, generate(
+        "c2", "scripted", [
+            user("Weather in Paris?"),
+            Dict(
+                "role" => "assistant", "content" => "",
+                "tool_calls" => [Dict(
+                    "id" => id, "name" => "get_weather",
+                    "arguments" => "{\"city\": \"Paris\"}"
+                )]
+            ),
+            Dict("role" => "tool", "tool_call_id" => id, "content" => "Sunny")
+        ];
+        tools, thinking = false, max_tokens = 64, session = "y"
+    ))
     stop!(c)
-    note("serve with scripted reasoning, tool call and its continuation")
+    note("serve with scripted reasoning, a tool call and its continuation")
 end
 
 #______________________________________________________________________________
 # The GPU
 #
 
-# the kernels are specialised on the head dimension and on the number of
-# query heads per key-value head; Qwen3-0.6B has (16, 8) heads, the 4B (32, 8)
+# The kernels are specialised on the head dimension and on the number of
+# query heads per key-value head: Qwen3-0.6B has 16 heads over 8, the 4B
+# has 32 over 8, both head dimension 128, bfloat16.
 const SHAPES = ((16, 8), (32, 8))
 
 function long_prompt(tokenizer, n)
     text = ""
     while length(encode(tokenizer, text)) < n
-        text *= "the quick brown fox jumps over the lazy dog and then it rests. "
+        text *= "the quick brown fox jumps over the lazy dog and then rests. "
     end
     return text
 end
@@ -228,23 +249,41 @@ function gpu_part()
     for (heads, kv) in SHAPES
         dir = write_model(
             joinpath(SCRATCH, "gpu-$heads-$kv");
-            tokenizer = TOKENS, dtype = :bf16, hidden = 512, heads, kv_heads = kv,
-            head_dim = 128, inter = 512, layers = 2, max_positions = 2048
+            tokenizer = TOKENS, dtype = :bf16, hidden = 512, heads,
+            kv_heads = kv, head_dim = 128, inter = 512, layers = 2,
+            max_positions = 2048
         )
         c = start_serve(
             "--device", "metal", "--models-dir", SCRATCH;
             gpu_bytes = () -> Int(Metal.device().currentAllocatedSize)
         )
-        wait_for(l -> get(l, "event", "") == "ready", c)
-        ask(c, generate("s", dir, [user("Hello")]; thinking = false, max_tokens = 6))
+        ready(c)
+        ask(c, generate(
+            "s", dir, [user("Hello")]; thinking = false, max_tokens = 6
+        ))
         lines = ask(c, generate(
             "l", dir, [user(long)]; thinking = false, max_tokens = 6
         ))
-        println("precompile: long prompt of ", lines[1]["prompt_tokens"], " tokens")
         ask(c, Dict("id" => "st", "op" => "status"))
         stop!(c)
-        note("GPU, $heads heads over $kv: short and long prompt, decode")
+        note(
+            "GPU, $heads heads over $kv: prompts of " *
+            "$(lines[1]["prompt_tokens"]) tokens and a short one, decode"
+        )
     end
+end
+
+# lLLMMetalExt keeps the kernels it has launched in `KERNELS`, with the
+# pipeline objects of this process; those must not go into the image.
+function forget_kernels()
+    ext = Base.get_extension(lLLM, :lLLMMetalExt)
+    ext === nothing && error("precompile: lLLMMetalExt is not loaded")
+    for ((f, types), _) in ext.KERNELS
+        vals = [string(t)[5:end - 1] for t in types.parameters if t <: Val]
+        note("kernel $f $(join(vals, " "))")
+    end
+    empty!(ext.KERNELS)
+    return nothing
 end
 
 try
@@ -252,22 +291,11 @@ try
     try
         gpu_part()
     catch err
-        println("precompile: GPU part failed, the image is built without it:")
+        note("GPU part failed, the image is built without it:")
         showerror(stdout, err)
         println()
     end
+    forget_kernels()
 finally
     rm(SCRATCH; recursive = true, force = true)
-end
-println("precompile: covered ", length(covered), " steps")
-
-# The launched kernels are kept by lLLMMetalExt in `KERNELS`, with the
-# pipeline objects of this process; those must not go into the image.
-let ext = Base.get_extension(lLLM, :lLLMMetalExt)
-    ext === nothing && error("precompile: lLLMMetalExt is not loaded")
-    for ((f, types), _) in ext.KERNELS
-        vals = [string(t)[5:end - 1] for t in types.parameters if t <: Val]
-        println("precompile: kernel ", f, " ", join(vals, " "))
-    end
-    empty!(ext.KERNELS)
 end

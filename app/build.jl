@@ -7,8 +7,9 @@
 # 16 GB of memory and several minutes; docs/app.md has the numbers.
 using PackageCompiler
 
-dir = @__DIR__
-out = joinpath(abspath(isempty(ARGS) ? joinpath(dir, "build") : ARGS[1]), "lllm")
+dir  = @__DIR__
+root = abspath(isempty(ARGS) ? joinpath(dir, "build") : ARGS[1])
+out  = joinpath(root, "lllm")
 
 seconds = @elapsed create_app(
     dir, out;
@@ -30,4 +31,7 @@ end
 
 mib = parse(Int, split(read(`du -sk $out`, String))[1]) / 1024
 println("built ", out)
-println("time ", round(seconds; digits = 0), " s, size ", round(mib; digits = 0), " MiB")
+println(
+    "time ", round(seconds; digits = 0), " s, size ",
+    round(mib; digits = 0), " MiB"
+)

@@ -1,0 +1,51 @@
+name: CI
+
+# The offline suite of lLLM (test/test_*.jl: no GPU, no Python, no downloaded
+# model) on Julia 1.11, the oldest version the package supports, and on the
+# current release, on Linux and macOS. Metal.jl is a weak dependency and is
+# not installed here, so the GPU tests (LLLM_METAL=1) and the live tests
+# (LLLM_LIVE=1) do not run; they need an Apple silicon Mac with the models.
+#
+# Not run yet: lLLM.jl had no remote when this file was written. Checked by
+# hand: actionlint, and the test command below on macOS with Julia 1.13
+# (13101 pass, 3 broken). Not checked: Linux, Julia 1.11, the runners.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  # Cancel superseded runs of a pull request; let other runs finish.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+
+permissions:
+  actions: write    # let julia-actions/cache prune its own caches
+  contents: read
+
+jobs:
+  test:
+    name: Julia ${{ matrix.version }} - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        version:
+          - '1.11'
+          - '1'     # the current release
+        os:
+          - ubuntu-latest
+          - macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v3
+      - name: Instantiate
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+      - name: Offline suite
+        run: julia --project=. test/runtests.jl

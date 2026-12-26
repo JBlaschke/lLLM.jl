@@ -156,8 +156,8 @@ model = write_model(
         @test ask(child, Dict(
             "id" => "r", "op" => "release", "session" => "s1"
         ))[end]["event"] == "result"
-        @test ask(child, Dict("id" => "sd", "op" => "shutdown"))[end]["event"] ==
-            "result"
+        down = ask(child, Dict("id" => "sd", "op" => "shutdown"))
+        @test down[end]["event"] == "result"
         @test finish(child) == 0
         @test isempty(child.bad)
     end

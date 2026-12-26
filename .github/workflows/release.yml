@@ -1,0 +1,120 @@
+name: Release
+
+# Builds the compiled `lllm` (app/build.jl: PackageCompiler, with Metal.jl in
+# the image) on an Apple silicon runner, checks it with app/smoke.jl, and
+# packs it as lllm-macos-aarch64.tar.gz with a .sha256 file. Runs on tags
+# `v*` (the tag must be `v` plus the version in Project.toml) and by hand
+# from the Actions tab; a manual run only uploads the files as a workflow
+# artifact, a tag run also attaches them to the GitHub release.
+#
+# Not run yet: lLLM.jl had no remote when this file was written. Checked by
+# hand: actionlint; the tag check, the build, the smoke test and the packing
+# commands below, one by one, on an M4 Max Mac with Julia 1.13.5 (not on a
+# runner, and the checkout step, the artifact upload and the release step
+# not at all).
+#
+# Memory: the build needed 14 to 16.5 GB of resident memory on that Mac
+# (/usr/bin/time -l; `JULIA_IMAGE_THREADS=1` did not lower it, 14.1 GB). The
+# standard Apple silicon runner (macos-latest, M1, 3 CPUs) has 7 GB of RAM
+# according to GitHub's documentation. macOS compresses memory, which may
+# help; that this build passes on it is NOT known: not measured on a runner.
+# If it is killed, set the repository variable LLLM_RELEASE_RUNNER to the
+# label of a larger Apple silicon runner (or of a self-hosted one).
+#
+# GPU: a hosted runner exposes a paravirtual Metal device, which may fail
+# or be slow to build pipelines. The precompile run of the build treats the
+# GPU part as optional: if it fails, the build goes on without the compiled
+# kernels (the first generation of a user then takes about 2 s longer) and
+# this workflow says so in a warning. Neither the build nor the smoke test
+# needs a working GPU.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # create the release and upload its assets
+  actions: write    # let julia-actions/cache prune its own caches
+
+jobs:
+  build:
+    name: Build lllm-macos-aarch64
+    runs-on: ${{ vars.LLLM_RELEASE_RUNNER || 'macos-latest' }}
+    timeout-minutes: 120
+    env:
+      ASSET: lllm-macos-aarch64
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag against the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Project.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::no version in Project.toml"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME is not v$version (Project.toml)"
+            exit 1
+          fi
+
+      - name: Show the runner
+        run: |
+          uname -m
+          sysctl -n hw.memsize hw.ncpu
+          sw_vers
+
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13'
+          arch: aarch64
+
+      - uses: julia-actions/cache@v3
+
+      - name: Instantiate the environments
+        run: |
+          julia --project=. -e 'using Pkg; Pkg.instantiate()'
+          julia --project=app -e 'using Pkg; Pkg.instantiate()'
+          julia --project=app/builder -e 'using Pkg; Pkg.instantiate()'
+
+      - name: Build the app
+        run: |
+          set -euo pipefail
+          julia --project=app/builder app/build.jl | tee build.log
+
+      - name: Say if the GPU part of the build failed
+        run: |
+          grep "^precompile:" build.log
+          if grep -q "GPU part" build.log; then
+            echo "::warning::the GPU part of the precompile run was skipped or failed; this build has no compiled kernels"
+          fi
+
+      - name: Smoke test
+        run: julia --project=. app/smoke.jl app/build/lllm/bin/lllm
+
+      - name: Package the archive
+        run: |
+          set -euo pipefail
+          tar -czf "$ASSET.tar.gz" -C app/build lllm
+          shasum -a 256 "$ASSET.tar.gz" > "$ASSET.tar.gz.sha256"
+          cat "$ASSET.tar.gz.sha256"
+          ls -l "$ASSET.tar.gz"
+
+      - name: Upload the build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET }}
+          path: |
+            ${{ env.ASSET }}.tar.gz
+            ${{ env.ASSET }}.tar.gz.sha256
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            ${{ env.ASSET }}.tar.gz
+            ${{ env.ASSET }}.tar.gz.sha256
