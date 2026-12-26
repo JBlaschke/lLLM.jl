@@ -316,7 +316,13 @@ opencode runs on Qwen3-4B through the compiled `sllm` and a child it
 started, at the speed of section 7 of the measurements. Then the
 extension `ext/lLLMsLLMExt/`, its tests and `test/env_sllm` are removed.
 This settles decision 4 of section 7 (not in the executable) and takes
-the packaging part of milestone 7.
+the packaging part of milestone 7. State on 26 December 2026: both sides
+are written and work together with `sllm` run from source (sLLM branch
+`lllm-process-backend`; measurements, section 8): opencode on Qwen3-4B
+through a child, through an `lllm serve --connect`, and across a restart
+of `lllm`, at the speed of section 7. What is left is the merge of that
+branch and the build of `sllm`, which are the user's, and then the
+removal of the extension.
 
 **4. Quantized weights.** 8-bit and 4-bit, quantized by lLLM from
 safetensors and stored, or read from GGUF or MLX files (decision 3).

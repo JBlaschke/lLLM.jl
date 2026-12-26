@@ -878,3 +878,85 @@ the session caches were freed with the first connection). `shutdown`:
 exit code 0. A second child sent SIGTERM ended with termination signal
 15 (no exit code); no process was left. SIGINT of a child that waits for a
 listener: exit status 130.
+
+### Through sLLM's process backend and opencode
+
+Date: 25 December 2026, 23:16 to 23:25, load averages 2 to 3.6. lLLM
+`main` at `50e60e2`, `bin/lllm` with its default of 2 threads. sLLM from
+source, branch `lllm-process-backend` at `d023441`, `sllm serve` on its
+own port and state directory with `[backends.local]` and `command` set
+to `bin/lllm`. opencode 2.6.7 with the provider block of `sllm
+opencode-config`, `opencode run --standalone --auto --format json -m
+lllm/local/Qwen/Qwen3-4B "Read notes.txt and tell me the password of the
+day."`, thinking on. Every run called the `read` tool and gave the right
+answer. Token counts are opencode's; times are those of the requests in
+the server's log.
+
+| run | `lllm` | first request: in, out | time | second request: in, from the cache, out | time | whole run |
+|---|---|---|---|---|---|---|
+| 1 | child, started by this request | 6161, 386 | 32.5 s | 38, 6548, 192 | 7.2 s | 40.7 s |
+| 2 | the same child | 6161, 466 | 23.3 s | 38, 6628, 123 | 5.2 s | 28.9 s |
+| 3 | the same child | 6161, 395 | 21.0 s | 38, 6557, 107 | 4.6 s | 26.1 s |
+| 4 | `lllm serve --connect`, just connected | 6161, 458 | 29.2 s | 38, 6620, 145 | 6.1 s | 35.8 s |
+| 5 | the same connected `lllm` | 6161, 468 | 23.6 s | 38, 6630, 86 | 3.9 s | 27.9 s |
+
+Runs 2 and 3 differ by 2.3 s and 71 output tokens, which is 31 tok/s;
+at that rate the 282 tokens of the in-process run of section 7 would
+take about 17 s here, the same as there (16.8 or 17.3 s). The process
+boundary costs nothing that this measurement can see.
+
+In run 4 the `lllm` was started by hand while the child of runs 1 to 3
+was still there: sLLM logged the connection, sent the child `shutdown`
+(it was idle) and used the new one, which loaded the model with the
+first request. Then, with the server and the opencode session kept:
+
+| step | request: in, from the cache, out | time |
+|---|---|---|
+| the connected `lllm` killed (SIGTERM), a new one started with `--connect`, the opencode session continued (`--continue`) | 6256, 0, 128 | 18.4 s |
+| that one killed (SIGINT) and none started; sLLM starts a child with the next request | 6276, 0, 202 | 23.6 s |
+
+Both answers were right. A restarted `lllm` has no caches, so the whole
+conversation is prefilled again; nothing else is lost. After `sllm serve`
+was interrupted, no `lllm` process and no socket file were left.
+
+`bin/lllm serve` driven directly over its pipe (no sLLM), 4B, a prompt
+of 5635 tokens, two output tokens, three sessions:
+
+| request | time to the first piece of text |
+|---|---|
+| first on a new process (loads the model, compiles the kernels) | 12.8 s |
+| the same prompt in a second session | 6.0 s (940 tok/s of prefill) |
+| nearly the same prompt in a third session | 6.0 s |
+| the first session again, 5622 of 5638 tokens from its cache | 0.19 s |
+
+With `LLLM_THREADS=10` the first three were 12.8, 6.2 and 6.4 s: no gain
+from more threads, as in the sweep above. `status` after the four: `cache_bytes` 7247757312 for the three
+sessions (2.4 GB each at 5600 tokens), `gpu_bytes` 15321546752. That is
+near the 16 GB line, and a fourth session of this size would evict the
+least recently used one (budget 8 GiB). A 16-bit cache would halve it.
+
+Found on the way, in sLLM at `d023441`: every `sllm` command listened on
+the socket, so `sllm opencode-config` run beside a starting `sllm serve`
+took the socket and removed it on exit, and the server had none for the
+rest of its life. The runs above avoided it by starting the server
+alone. Since `ce6a705` only `sllm serve` listens: the same two commands
+side by side leave the server its socket, `sllm doctor` beside it reports
+`a server listens there`, and an `lllm serve --connect` started then
+connected and answered on the 0.6B. sLLM's live test against the real
+`lllm` (`SLLM_LIVE=1`, `SLLM_LIVE_LLLM=bin/lllm`, 0.6B, child and
+socket): 27 pass in 25.5 s.
+
+Also found: sLLM's whole suite stood still in two of three runs. The
+second was run with a trace of its testsets and stopped in
+`test_local_socket.jl`; the log of the first ends before that file's
+warnings, which fits the same place. A sample of the processes
+(`sample PID`) showed a fake `lllm` (a Julia process) with its main thread in `exit`,
+inside the handler of a SIGTERM that the test had sent while the fake was
+already exiting by itself; the handler prints a backtrace, which registers
+an exit function, which waits for the lock that `exit` holds. The process
+never ends and the test waits for it for ever. This is Julia's (1.13.5),
+not the fake's: the real `lllm` can do the same. The tests now end a fake
+with SIGKILL, and section 2 of the protocol says that a client must not
+wait without a limit after SIGTERM. sLLM's `stop_process` already sends
+SIGKILL after two seconds. After the change (sLLM `fe87647`) the whole
+suite ran three times without a stall: 5410 pass in 6m04s to 6m05s each.

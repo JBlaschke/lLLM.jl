@@ -82,7 +82,7 @@ else
                 @test isempty(c.bad) && isempty(c2.bad)
             end
         finally
-            process_running(proc) && kill(proc)
+            process_running(proc) && kill(proc, Base.SIGKILL)
         end
 
         @testset "SIGTERM ends the process" begin

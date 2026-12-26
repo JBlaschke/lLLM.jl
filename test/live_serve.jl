@@ -178,7 +178,7 @@ else
             @test !isempty(c.lines)
         end
     finally
-        process_running(proc) && kill(proc)
+        process_running(proc) && kill(proc, Base.SIGKILL)
         if !isempty(c.bad)
             @info "lines on standard output that are not protocol" c.bad
         end

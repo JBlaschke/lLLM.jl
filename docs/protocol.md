@@ -52,8 +52,12 @@ The child ends, with exit code 0, after a `shutdown` request or when its
 standard input reaches the end. Before it ends it stops every running
 generation (each stream gets its `end` with `"finish":"interrupted"`)
 and frees its GPU memory. A client that needs the child gone sooner may
-kill it: no state is lost that the client needs. Over a socket the end
-of the connection does not end the process (section 9).
+kill it: no state is lost that the client needs. A client that sends a
+termination signal must not wait for the exit without a limit, and sends
+a kill signal when the limit passes: a Julia process that receives
+SIGTERM while it is already exiting can hang in its exit (seen with
+Julia 1.13.5). Over a socket the end of the connection does not end the
+process (section 9).
 
 ## 3. Requests and their answers
 

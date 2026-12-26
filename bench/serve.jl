@@ -95,7 +95,7 @@ function main()
     finally
         close(proc.in)
         timedwait(() -> !process_running(proc), 10.0)
-        process_running(proc) && kill(proc)
+        process_running(proc) && kill(proc, Base.SIGKILL)
     end
 end
 
