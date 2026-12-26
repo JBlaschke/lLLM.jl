@@ -194,4 +194,15 @@ else
         @test NAME in [m["name"] for m in JSON.parse(out)["models"]]
         @test count(==('\n'), out) == 1
     end
+
+    # what a child of the compiled `sllm` inherits
+    @testset "started with a compiled application's load path and depot" begin
+        dir = mktempdir()
+        cmd = addenv(
+            `$BIN --version`,
+            "JULIA_DEPOT_PATH" => dir, "JULIA_LOAD_PATH" => dir
+        )
+        @test read(cmd, String) == "lllm $(pkgversion(lLLM))\n"
+        @test isempty(readdir(dir))
+    end
 end

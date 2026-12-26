@@ -1048,7 +1048,11 @@ main(args; input = stdin, output = stdout, gpu_bytes = nothing,
 **Process.** `bin/lllm` is a shell script (follows symbolic links) that
 runs `julia --project=app -t ${LLLM_THREADS:-2},1 app/lllm.jl`: two
 default threads and one interactive (measurements, section 8: the GPU
-decode rate does not depend on the count). `app/lllm.jl` parses the command
+decode rate does not depend on the count). When `JULIA_DEPOT_PATH` and
+`JULIA_LOAD_PATH` are set and equal, it unsets both: a compiled Julia
+application such as `sllm` gives its children its own directory for both,
+which holds no packages, and `julia` then does not find lLLM. A depot set
+by the user alone is left as it is. `app/lllm.jl` parses the command
 line; for `serve` it keeps a duplicate of descriptor 1 for the protocol and
 points descriptor 1 and Julia's `stdout` at standard error before it
 loads Metal.jl (`--device cpu` never loads it; `auto` goes on without it

@@ -12,5 +12,10 @@ while [ -h "$self" ]; do
     esac
 done
 root=$(cd "$(dirname "$self")/.." && pwd)
+# A compiled Julia application (sllm is one) gives its children its own
+# load path and depot, one directory for both, which holds no packages.
+if [ -n "${JULIA_DEPOT_PATH:-}" ] && [ "${JULIA_DEPOT_PATH:-}" = "${JULIA_LOAD_PATH:-}" ]; then
+    unset JULIA_DEPOT_PATH JULIA_LOAD_PATH
+fi
 exec "${LLLM_JULIA:-julia}" --project="$root/app" --startup-file=no \
     -t "${LLLM_THREADS:-2},1" "$root/app/lllm.jl" "$@"
