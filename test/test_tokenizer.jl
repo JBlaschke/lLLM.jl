@@ -17,7 +17,9 @@ end
 
 # Characters that PCRE2 (Julia) and Oniguruma (Python) classify differently:
 # U+180E, and letters of Unicode versions newer than the one Python's
-# library knows. The cases stay in the fixtures and show up as broken.
+# library knows. The cases stay in the fixtures and show up as broken where
+# they differ. Which do depends on the Unicode version of the Julia that
+# runs the tests: Julia 1.11 agrees with Python on the two letters.
 const KNOWN_DIFFERENT = Set(
     " $c$c\n$c  $c" for c in (Char(0x180E), Char(70594), Char(90398))
 )
@@ -41,7 +43,7 @@ end
     for c in cases
         ids = encode(tiny, c["text"])
         @test ids isa Vector{Int32}
-        if c["text"] in KNOWN_DIFFERENT
+        if c["text"] in KNOWN_DIFFERENT && ids != c["ids"]
             @test_broken ids == c["ids"]
         else
             @test ids == c["ids"]

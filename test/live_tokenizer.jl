@@ -42,7 +42,7 @@ end
     @test length(cases) >= 90
     for c in cases
         ids = encode(tok, c["text"])
-        if c["text"] in KNOWN_DIFFERENT
+        if c["text"] in KNOWN_DIFFERENT && ids != c["ids"]
             @test_broken ids == c["ids"]
             continue
         end

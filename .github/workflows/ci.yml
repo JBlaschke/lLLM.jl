@@ -6,9 +6,8 @@ name: CI
 # not installed here, so the GPU tests (LLLM_METAL=1) and the live tests
 # (LLLM_LIVE=1) do not run; they need an Apple silicon Mac with the models.
 #
-# Not run yet: lLLM.jl had no remote when this file was written. Checked by
-# hand: actionlint, and the test command below on macOS with Julia 1.13
-# (13101 pass, 3 broken). Not checked: Linux, Julia 1.11, the runners.
+# The number of broken tests depends on the Julia version (the tokenizer
+# cases of test/test_tokenizer.jl): 3 on Julia 1.13, 1 on Julia 1.11.
 on:
   push:
     branches:

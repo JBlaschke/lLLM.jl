@@ -334,8 +334,9 @@ flush!(d::Detokenizer) -> String
   the Python library (Oniguruma) on every code point except those
   classified differently by the two Unicode versions: U+180E and some
   letters added in Unicode 16 (for example U+113C2, U+1609E), which
-  Python does not treat as letters. The fixtures keep such cases as
-  broken tests.
+  Python does not treat as letters. The fixtures keep such cases, and a
+  test shows as broken where the two differ: all three on Julia 1.13,
+  U+180E alone on Julia 1.11, whose PCRE2 does not know Unicode 16.
 
 ## 8. `chat.jl`
 
