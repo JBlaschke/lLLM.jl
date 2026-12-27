@@ -1091,3 +1091,85 @@ piece came 1.8 s after the start of the process. Qwen3-4B on the copy, one
 run: `ready` after 0.42 s, first piece of a 15-token prompt after 1.1 s
 (weights in the file cache; 3.6 s on the run before it), decode 35.8 tok/s
 after 1119 tokens. Nothing was written to standard error in these runs.
+
+## 10. Quantized weights: quality (`bench/quant.jl`)
+
+Quality of the weights written by `lllm quantize`, against the 16-bit model
+on the same tokens: 2048 positions of English text from `docs/*.md` in
+pieces of 512 and, for Qwen3-0.6B, the three fixture prompts (2295
+positions). "Same top" is the share of positions with the same top token;
+KL is the divergence from the 16-bit distribution. The machine was loaded
+(load average 9 to 60) while these ran; quality does not depend on that.
+Speed and memory are not measured yet (the work stopped at the gate).
+
+Range of a group, `search` against `minmax` (group 64, Float16 scale and
+offset):
+
+| model | bits | range | same top | mean KL | max KL |
+|---|---|---|---|---|---|
+| 0.6B | 4 | search | 70.28 % | 0.348 | 8.69 |
+| 0.6B | 4 | minmax | 66.01 % | 0.421 | 12.2 |
+| 0.6B | 8 | search | 98.26 % | 0.00176 | 0.438 |
+| 0.6B | 8 | minmax | 98.13 % | 0.00175 | 0.413 |
+| 4B | 4 | search | 85.25 % | 0.123 | 13.3 |
+| 4B | 4 | minmax | 83.40 % | 0.129 | 7.78 |
+| 4B | 8 | search | 99.17 % | 0.000548 | 0.153 |
+| 4B | 8 | minmax | 99.17 % | 0.000579 | 0.147 |
+
+`search` is the default. The largest difference from the logits
+`transformers` recorded (0.6B, three prompts): 16-bit 0.00056, 8-bit 3.0,
+4-bit 15.0.
+
+Which tensors cost the most (4 bits, `search`, one class at 8 bits):
+
+| model | variant | same top | mean KL | max KL | file |
+|---|---|---|---|---|---|
+| 0.6B | all 4 bits | 70.28 % | 0.348 | 8.69 | 320 MiB |
+| 0.6B | embedding 8 | 70.54 % | 0.320 | 8.18 | 394 MiB |
+| 0.6B | attention 8 | 75.73 % | 0.226 | 7.97 | 404 MiB |
+| 0.6B | MLP 8 | 78.87 % | 0.136 | 4.55 | 446 MiB |
+| 0.6B | group 32 | 74.90 % | 0.265 | 11.3 | 355 MiB |
+| 4B | all 4 bits | 85.25 % | 0.123 | 13.3 | 2160 MiB |
+| 4B | embedding 8 | 86.38 % | 0.106 | 13.3 | 2344 MiB |
+| 4B | attention 8 | 86.47 % | 0.0923 | 14.1 | 2608 MiB |
+| 4B | MLP 8 | 89.65 % | 0.053 | 6.80 | 3441 MiB |
+| 4B | group 32 | 86.13 % | 0.0894 | 4.83 | 2398 MiB |
+
+No class explains the loss; the MLP matters most, the embedding least.
+
+Weight error (sum of squared error over sum of squares, group 64), 0.6B:
+4 bits 0.0066 to 0.0105 (`search` below `minmax` on every matrix), 8 bits
+2.5e-5 to 3.6e-5. GPU against CPU on the same quantized directory, 31-token
+prompt: one token 1.5e-4 (4 bits), 2.3e-4 (8 bits); a chunk 0.012 and 0.014
+(the chunk goes through Float16); same top token at 31 of 31.
+
+### Other schemes, simulated
+
+`bench/quant.jl MODEL --sim ROWS`: each matrix is quantized and expanded
+again, and the result is run as a Float16 model. Nothing is packed, so this
+measures the scheme only. Checked: 4 and 8 bits with groups of 64 give the
+numbers of the real models above. "bits" is code bits plus parameters
+(`32 / group` with Float16 scale and offset), and in brackets with the codes
+packed into 32-bit words (5 bits: 6 to a word, 6 bits: 5 to a word).
+
+| code bits | group | bits a weight | 0.6B same top | 0.6B mean KL | 0.6B max KL | 4B same top | 4B mean KL | 4B max KL |
+|---|---|---|---|---|---|---|---|---|
+| 4 | 64 | 4.5 | 70.28 % | 0.348 | 8.7 | 85.25 % | 0.123 | 13.3 |
+| 4 | 32 | 5.0 | 74.90 % | 0.265 | 11.3 | 86.13 % | 0.0894 | 4.83 |
+| 4 | 16 | 6.0 | 80.26 % | 0.178 | 12.8 | | | |
+| 5 | 64 | 5.5 (5.83) | 85.36 % | 0.086 | 6.98 | 92.92 % | 0.030 | 4.28 |
+| 5 | 32 | 6.0 (6.33) | 86.84 % | 0.0644 | 6.24 | | | |
+| 6 | 64 | 6.5 (6.9) | 92.37 % | 0.0321 | 7.08 | 96.39 % | 0.0081 | 1.20 |
+| 6 | 32 | 7.0 (7.4) | 93.81 % | 0.0182 | 3.56 | | | |
+| 8 | 64 | 8.5 | 98.30 % | 0.00176 | 0.438 | | | |
+| MLP 6, rest 4 | 64 | 5.39 (5.56) | 79.35 % | 0.159 | 7.09 | | | |
+| MLP 8, rest 5 | 64 | 6.83 (7.02) | 89.85 % | 0.0332 | 0.998 | 94.53 % (7.51 bits) | 0.0153 | 3.0 |
+| 4, scale and offset in 8 bits | 16 | 5.0 | 80.74 % | 0.171 | 12.8 | | | |
+| 4, scale and offset in 8 bits | 32 | 4.5 | 75.21 % | 0.265 | 11.7 | | | |
+
+The row with 8-bit scale and offset: for each output the scales are rounded
+to 8 bits relative to the largest scale, the offsets to 8 bits over their
+range, and the codes are found again for the rounded values. It costs
+`16 / group` bits a weight and loses almost nothing against Float16
+parameters (group 32: same KL 0.265 at 4.5 bits instead of 5.0). It was
+run on the 0.6B only.

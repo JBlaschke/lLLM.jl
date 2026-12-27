@@ -293,6 +293,30 @@ end
     end
 end
 
+@testset "classes: another width for the embedding, attention or MLP" begin
+    mktempdir() do tmp
+        @test_throws ArgumentError quantize_model(
+            TINY; group = 32, dest = joinpath(tmp, "a"),
+            classes = (head = 8,)
+        )
+        @test_throws ArgumentError quantize_model(
+            TINY; group = 32, dest = joinpath(tmp, "b"),
+            classes = (embed = 5,)
+        )
+        out = quantize_model(
+            TINY; group = 32, dest = joinpath(tmp, "c"),
+            classes = (embed = 8, mlp = 8)
+        )
+        m = load_model(out)
+        @test m.embed isa Matrix{Float32}
+        w = open_weights(out)
+        bits(name, dims) = lLLM._qtensors(w, name, dims).bits
+        @test bits("model.embed_tokens.weight", (64, 256)) == 8
+        @test bits("model.layers.0.mlp.up_proj.weight", (64, 32)) == 8
+        @test bits("model.layers.0.self_attn.q_proj.weight", (64, 96)) == 4
+    end
+end
+
 @testset "bits may differ between tensors" begin
     mktempdir() do tmp
         w     = open_weights(TINY)

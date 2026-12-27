@@ -374,13 +374,21 @@ function _write_quantized(
     return path
 end
 
+# The class of a weight, for `quantize_model`'s `classes` keyword.
+function _class(name)
+    name in ("model.embed_tokens.weight", "lm_head.weight") && return :embed
+    occursin(".self_attn.", name) && return :attention
+    occursin(".mlp.", name) && return :mlp
+    return :other
+end
+
 _support_files = ["config.json", "generation_config.json", "tokenizer.json",
     "tokenizer_config.json"]
 
 """
     quantize_model(source; bits = 4, group = 64, dest = nothing,
-        cache = hf_cache_dir(), progress = nothing, range = :search)
-        -> String
+        cache = hf_cache_dir(), progress = nothing, range = :search,
+        classes = (;)) -> String
 
 Quantize the model `source` (what `model_dir` accepts) to `bits` (4 or 8)
 and return the directory of the result, a model directory like any other.
@@ -397,14 +405,26 @@ that is already quantized raises `ArgumentError`, and so does an input
 count that is not a multiple of `group`. `progress(tensor, done, total)` is
 called after each tensor with counts of weights. `range` is `:search` or
 `:minmax` (see `quantize_matrix`).
+
+`classes` gives other widths to some weights: a named tuple with the keys
+`embed` (the embedding and an untied head), `attention` (q, k, v, o) and
+`mlp` (gate, up, down), for example `(embed = 8,)` for 4 bits everywhere
+but the embedding. The file records the width of each tensor, so the
+result loads like any other.
 """
 function quantize_model(
             source::AbstractString;
             bits::Integer = 4, group::Integer = 64, dest = nothing,
             cache::AbstractString = hf_cache_dir(), progress = nothing,
-            range::Symbol = :search
+            range::Symbol = :search, classes::NamedTuple = (;)
         )
     _check_scheme(bits, group)
+    for k in keys(classes)
+        k in (:embed, :attention, :mlp) || throw(ArgumentError(
+            "classes has the keys embed, attention and mlp, not $k"
+        ))
+        _check_scheme(classes[k], group)
+    end
     range in (:search, :minmax) || throw(ArgumentError(
         "range must be :search or :minmax, got :$range"
     ))
@@ -440,7 +460,7 @@ function quantize_model(
     _is_quantized(w) && throw(ArgumentError("$source is already quantized"))
     names = sort!(collect(keys(w)))
     cfg.tie_embeddings && filter!(!=("lm_head.weight"), names)
-    plan = _plan(w, names, group, _ -> bits)
+    plan = _plan(w, names, group, n -> get(classes, _class(n), bits))
 
     mkpath(out)
     metadata = Dict(
@@ -451,6 +471,9 @@ function quantize_model(
         "range"   => string(range),
         "source"  => label,
     )
+    isempty(classes) || (metadata["classes"] = join(
+        ["$k=$(classes[k])" for k in keys(classes)], ","
+    ))
     part = joinpath(out, "model.safetensors.incomplete")
     _write_quantized(part, w, plan, group, metadata, range, progress)
     for f in _support_files

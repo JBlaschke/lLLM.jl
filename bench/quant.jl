@@ -181,6 +181,144 @@ function speed(label, model, tok, long)
     return nothing
 end
 
+# ---- simulated schemes -----------------------------------------------------
+#
+# Quantize each matrix and expand it again, write the result as an ordinary
+# Float16 model and run that through the 16-bit path. Codes of any width
+# from 2 to 8 and any group size, scale and offset in Float16 (`pbits` 16)
+# or in 8 bits relative to the largest scale and the offset range of the
+# output (`pbits` 8). Nothing is packed, so this measures the scheme only.
+
+fixed(b) = _ -> b
+
+const ROWS = Dict(
+    "4-64"  => (bits = fixed(4), group = 64, pbits = 16),
+    "4-32"  => (bits = fixed(4), group = 32, pbits = 16),
+    "4-16"  => (bits = fixed(4), group = 16, pbits = 16),
+    "5-64"  => (bits = fixed(5), group = 64, pbits = 16),
+    "5-32"  => (bits = fixed(5), group = 32, pbits = 16),
+    "6-64"  => (bits = fixed(6), group = 64, pbits = 16),
+    "6-32"  => (bits = fixed(6), group = 32, pbits = 16),
+    "8-64"  => (bits = fixed(8), group = 64, pbits = 16),
+    "m6-4"  => (
+        bits = c -> c == :mlp ? 6 : 4, group = 64, pbits = 16
+    ),
+    "m8-5"  => (
+        bits = c -> c == :mlp ? 8 : 5, group = 64, pbits = 16
+    ),
+    "4-16p" => (bits = fixed(4), group = 16, pbits = 8),
+    "4-32p" => (bits = fixed(4), group = 32, pbits = 8),
+)
+
+function simulate(x, bits, group, pbits)
+    nin, nout = size(x)
+    levels = Float32((1 << bits) - 1)
+    ng     = nin ÷ group
+    out    = Matrix{Float16}(undef, nin, nout)
+    Threads.@threads for j in 1:nout
+        c  = Vector{UInt8}(undef, group)
+        c2 = Vector{UInt8}(undef, group)
+        sc = Vector{Float32}(undef, ng)
+        of = Vector{Float32}(undef, ng)
+        for k in 1:ng
+            r = (k - 1) * group + 1:k * group
+            p = lLLM._group!(c, c2, view(x, r, j), Int(levels), true)
+            sc[k], of[k] = lLLM._scale_offset(p)
+            if pbits == 16
+                for i in 1:group
+                    out[r[i], j] = Float16(sc[k] * Float32(c[i]) + of[k])
+                end
+            end
+        end
+        if pbits != 16
+            step_s = maximum(abs, sc) / 255
+            lo, hi = extrema(of)
+            step_o = (hi - lo) / 255
+            for k in 1:ng
+                s   = step_s == 0 ? 0f0 : step_s * round(sc[k] / step_s)
+                o   = step_o == 0 ? lo : lo + step_o * round((of[k] - lo) / step_o)
+                inv = s == 0 ? 0f0 : 1f0 / s
+                for i in (k - 1) * group + 1:k * group
+                    code = clamp(round((x[i, j] - o) * inv), 0f0, levels)
+                    out[i, j] = Float16(s * code + o)
+                end
+            end
+        end
+    end
+    return out
+end
+
+# Returns the bits a weight, as code bits plus parameters and as packed
+# into 32-bit words, over the matrices.
+function write_simulated(src, dest, row)
+    w     = open_weights(src)
+    cfg   = load_config(src)
+    names = sort!(collect(keys(w)))
+    cfg.tie_embeddings && filter!(!=("lm_head.weight"), names)
+    specs = Tuple[]
+    for name in names
+        shape = w[name].shape
+        if length(shape) == 1
+            push!(specs, (name, "F32", (shape[1],), 4 * shape[1]))
+        else
+            push!(specs, (
+                name, "F16", (shape[2], shape[1]), 2 * shape[1] * shape[2]
+            ))
+        end
+    end
+    header  = lLLM._header_bytes(Dict{String, String}(), specs)
+    nominal = 0.0
+    packed  = 0.0
+    count   = 0
+    mkpath(dest)
+    open(joinpath(dest, "model.safetensors"), "w") do io
+        write(io, htol(UInt64(length(header))))
+        write(io, header)
+        for name in names
+            x = tensor(w, name, Float32)
+            if ndims(x) == 1
+                write(io, x)
+                continue
+            end
+            b = row.bits(lLLM._class(name))
+            n = length(x)
+            nominal += n * (b + row.pbits / row.group * 2)
+            packed  += n * (32 / (32 ÷ b) + row.pbits / row.group * 2)
+            count   += n
+            write(io, simulate(x, b, row.group, row.pbits))
+        end
+    end
+    cp(joinpath(src, "config.json"), joinpath(dest, "config.json"))
+    return nominal / count, packed / count
+end
+
+function simulated(src, prompts, reference, keys_, work)
+    for key in keys_
+        row  = ROWS[key]
+        dest = joinpath(work, "sim-" * key)
+        t0   = time()
+        nominal, packed = write_simulated(src, dest, row)
+        t1   = time() - t0
+        qm   = load_model(dest; device = :metal)
+        got  = [logits_of(qm, p.ids) for p in prompts]
+        q    = compare(prompts, reference, got)
+        println(
+            rpad(key, 7), " bits a weight ", round(nominal; digits = 2),
+            " (packed ", round(packed; digits = 2), ")  same top ",
+            round(100q.same / q.positions; digits = 2), " %  mean KL ",
+            round(q.mean_kl; sigdigits = 3), "  max KL ",
+            round(q.max_kl; sigdigits = 3), "  max diff vs transformers ",
+            isnan(q.max_diff) ? "-" : round(q.max_diff; sigdigits = 3),
+            "  (", round(t1; digits = 0), " s to write); ", uptime()
+        )
+        qm = nothing
+        GC.gc()
+        Metal.synchronize()
+        rm(dest; recursive = true)
+    end
+    return nothing
+end
+
 # ---- main ------------------------------------------------------------------
 
 function weights_bytes(dir)
@@ -210,6 +348,20 @@ function main()
         "Metal.jl ", pkgversion(Metal), ", threads ", Threads.nthreads(),
         ", ", name, "; ", uptime()
     )
+
+    sim = option("--sim", nothing)
+    if sim !== nothing
+        prompts = text_pieces(tok, total)
+        occursin("Qwen3-0.6B", name) && append!(prompts, fixture_prompts(tok))
+        model = load_model(src; device = :metal)
+        reference = [logits_of(model, p.ids) for p in prompts]
+        model = nothing
+        GC.gc()
+        Metal.synchronize()
+        simulated(src, prompts, reference, split(sim, ","), work)
+        keep === nothing && rm(work; recursive = true)
+        return nothing
+    end
 
     variants = [(b, r) for b in bits for r in ranges]
     dirs     = Dict{Any, String}()
@@ -242,6 +394,29 @@ function main()
             qm  = nothing
             GC.gc()
             Metal.synchronize()
+        end
+
+        # where the loss of 4 bits comes from: one class at 8 bits, and
+        # groups of 32
+        if option("--parts", "no") == "yes"
+            parts = [
+                ("4 bits, embed 8",     (classes = (embed = 8,),)),
+                ("4 bits, attention 8", (classes = (attention = 8,),)),
+                ("4 bits, mlp 8",       (classes = (mlp = 8,),)),
+                ("4 bits, group 32",    (group = 32,)),
+            ]
+            for (label, kw) in parts
+                dest = joinpath(work, "$(basename(name))-" * replace(label, r"[ ,]+" => "-"))
+                isfile(joinpath(dest, "model.safetensors")) ||
+                    quantize_model(src; bits = 4, range = :search, dest, kw...)
+                qm  = load_model(dest; device = :metal)
+                got = [logits_of(qm, p.ids) for p in prompts]
+                quality_line(label, compare(prompts, reference, got))
+                println("  file ", weights_bytes(dest) ÷ 2^20, " MiB")
+                qm  = nothing
+                GC.gc()
+                Metal.synchronize()
+            end
         end
     end
 
