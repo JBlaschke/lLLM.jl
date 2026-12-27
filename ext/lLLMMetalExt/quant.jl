@@ -32,11 +32,7 @@ unit_codes(bits) = 32 * unit_words(bits) ÷ bits
         end
         Float32(c & mask) * @inbounds x[base + Int32(k)]
     end
-    s = 0f0
-    for t in terms
-        s += t
-    end
-    return s
+    return reduce(+, terms)
 end
 
 # code i (0-based) of column j
@@ -75,15 +71,15 @@ end
 
 @inline function qstep(
             acc, P, SO, x, xs, u0, j0, nu, nout,
-            ::Val{BITS}, ::Val{UW}, ::Val{UPG}, ::Val{NU}, ::Val{C}
-        ) where {BITS, UW, UPG, NU, C}
+            ::Val{BITS}, ::Val{UW}, ::Val{UPG}, ::Val{NU}, ::Val{C}, ::Val{CHK}
+        ) where {BITS, UW, UPG, NU, C, CHK}
     UC = 32 * UW ÷ BITS
     return ntuple(Val(C)) do c
         col = min(j0 + Int32(c), nout)
         a   = acc[c]
         for q in Int32(0):Int32(NU - 1)
             u = u0 + q
-            if u < nu
+            if !CHK || u < nu
                 ws = ntuple(
                     i -> @inbounds(P[u * Int32(UW) + Int32(i), col]), Val(UW)
                 )
@@ -113,12 +109,19 @@ function qgemv_kernel!(
     nout = Int32(size(P, 2))
     acc  = ntuple(_ -> 0f0, Val(C))
     u0   = lane * Int32(NU)
-    while u0 < nu
+    # full steps without the bounds test, then the ragged end
+    while u0 + Int32(NU) <= nu
         acc = qstep(
             acc, P, SO, x, xs, u0, j0, nu, nout,
-            Val(BITS), Val(UW), Val(UPG), Val(NU), Val(C)
+            Val(BITS), Val(UW), Val(UPG), Val(NU), Val(C), Val(false)
         )
         u0 += Int32(32 * NU)
+    end
+    if u0 < nu
+        acc = qstep(
+            acc, P, SO, x, xs, u0, j0, nu, nout,
+            Val(BITS), Val(UW), Val(UPG), Val(NU), Val(C), Val(true)
+        )
     end
     total = simd_sums(acc)
     for c in 1:C
