@@ -7,16 +7,48 @@
 
 const QMat = QuantizedMatrix{<:MtlMatrix{UInt32}, <:MtlMatrix{UInt32}}
 
-# Eight (four) codes of one word times x: the dot product with the codes
-# not yet scaled.
-@inline function code_dot(word::UInt32, x, base, ::Val{BITS}) where {BITS}
-    mask = UInt32((1 << BITS) - 1)
-    s    = 0f0
-    for k in 0:(32 ÷ BITS - 1)
-        c  = (word >> UInt32(BITS * k)) & mask
-        s += Float32(c) * @inbounds x[base + Int32(k) + Int32(1)]
+# The codes of a column are a stream of bits (the layout of section 20). A
+# unit is `lcm(bits, 32)` bits: 1 word of 8 codes (4 bits), 5 words of 32
+# codes (5 bits), 3 words of 16 codes (6 bits), 1 word of 4 codes (8 bits).
+# Inside a unit every code is at a fixed place, so a code that crosses two
+# words is two shifts and an `or` with constants, and the loops unroll.
+unit_words(bits) = bits == 5 ? 5 : bits == 6 ? 3 : 1
+unit_codes(bits) = 32 * unit_words(bits) ÷ bits
+
+# The dot product of the codes of a unit, not yet scaled, with x[base + 1:
+# base + UC].
+@inline function unit_dot(
+            ws::NTuple{UW, UInt32}, x, base, ::Val{BITS}
+        ) where {UW, BITS}
+    UC    = 32 * UW ÷ BITS
+    mask  = UInt32((1 << BITS) - 1)
+    terms = ntuple(Val(UC)) do k
+        p  = BITS * (k - 1)
+        wi = p ÷ 32 + 1
+        sh = p % 32
+        c  = @inbounds ws[wi] >> UInt32(sh)
+        if sh + BITS > 32
+            c |= @inbounds ws[wi + 1] << UInt32(32 - sh)
+        end
+        Float32(c & mask) * @inbounds x[base + Int32(k)]
+    end
+    s = 0f0
+    for t in terms
+        s += t
     end
     return s
+end
+
+# code i (0-based) of column j
+@inline function code_at(P, i, j, ::Val{BITS}) where {BITS}
+    p    = Int32(BITS) * i
+    wi   = p ÷ Int32(32) + Int32(1)
+    sh   = p % Int32(32)
+    code = @inbounds P[wi, j] >> UInt32(sh)
+    if sh + Int32(BITS) > Int32(32)
+        code |= @inbounds P[wi + Int32(1), j] << UInt32(32 - sh)
+    end
+    return code & UInt32((1 << BITS) - 1)
 end
 
 @inline unpack_params(so::UInt32) = (
@@ -24,8 +56,8 @@ end
     Float32(reinterpret(Float16, UInt16(so >> 16)))
 )
 
-# xs[g] = sum of x over group g, divided by the words per group: the kernel
-# adds the offset term once for each word.
+# xs[g] = sum of x over group g, divided by the units in a group: the kernel
+# adds the offset term once for each unit.
 function group_sums_kernel!(xs, x, scale, ::Val{G}) where {G}
     k = Int32(thread_position_in_grid().x)
     if k <= Int32(length(xs))
@@ -42,48 +74,51 @@ end
     ntuple(c -> simd_sum(acc[c]), Val(C))
 
 @inline function qstep(
-            acc, P, SO, x, xs, w0, j0, nw, nout,
-            ::Val{BITS}, ::Val{GW}, ::Val{NW}, ::Val{C}
-        ) where {BITS, GW, NW, C}
-    K = Int32(32 ÷ BITS)
+            acc, P, SO, x, xs, u0, j0, nu, nout,
+            ::Val{BITS}, ::Val{UW}, ::Val{UPG}, ::Val{NU}, ::Val{C}
+        ) where {BITS, UW, UPG, NU, C}
+    UC = 32 * UW ÷ BITS
     return ntuple(Val(C)) do c
         col = min(j0 + Int32(c), nout)
         a   = acc[c]
-        for q in Int32(0):Int32(NW - 1)
-            w = w0 + q
-            if w < nw
-                g          = w ÷ Int32(GW)
-                word       = @inbounds P[w + Int32(1), col]
-                so         = @inbounds SO[g + Int32(1), col]
-                xg         = @inbounds xs[g + Int32(1)]
-                sc, of     = unpack_params(so)
-                a         += sc * code_dot(word, x, w * K, Val(BITS)) + of * xg
+        for q in Int32(0):Int32(NU - 1)
+            u = u0 + q
+            if u < nu
+                ws = ntuple(
+                    i -> @inbounds(P[u * Int32(UW) + Int32(i), col]), Val(UW)
+                )
+                g      = u ÷ Int32(UPG)
+                so     = @inbounds SO[g + Int32(1), col]
+                xg     = @inbounds xs[g + Int32(1)]
+                sc, of = unpack_params(so)
+                a     += sc * unit_dot(ws, x, u * Int32(UC), Val(BITS)) +
+                    of * xg
             end
         end
         a
     end
 end
 
-# y[j] = sum_i W[i, j] x[i]. A simdgroup computes C outputs, each lane NW
-# consecutive words a step; a threadgroup holds S simdgroups.
+# y[j] = sum_i W[i, j] x[i]. A simdgroup computes C outputs, each lane NU
+# consecutive units a step; a threadgroup holds S simdgroups.
 function qgemv_kernel!(
-            y, P, SO, x, xs,
-            ::Val{BITS}, ::Val{GW}, ::Val{NW}, ::Val{C}, ::Val{S}
-        ) where {BITS, GW, NW, C, S}
+            y, P, SO, x, xs, ::Val{BITS}, ::Val{UW}, ::Val{UPG},
+            ::Val{NU}, ::Val{C}, ::Val{S}
+        ) where {BITS, UW, UPG, NU, C, S}
     lane = Int32(thread_index_in_simdgroup()) - Int32(1)
     sg   = Int32(simdgroup_index_in_threadgroup()) - Int32(1)
     tg   = Int32(threadgroup_position_in_grid().x) - Int32(1)
     j0   = (tg * Int32(S) + sg) * Int32(C)
-    nw   = Int32(size(P, 1))
+    nu   = Int32(size(P, 1)) ÷ Int32(UW)
     nout = Int32(size(P, 2))
     acc  = ntuple(_ -> 0f0, Val(C))
-    w0   = lane * Int32(NW)
-    while w0 < nw
+    u0   = lane * Int32(NU)
+    while u0 < nu
         acc = qstep(
-            acc, P, SO, x, xs, w0, j0, nw, nout,
-            Val(BITS), Val(GW), Val(NW), Val(C)
+            acc, P, SO, x, xs, u0, j0, nu, nout,
+            Val(BITS), Val(UW), Val(UPG), Val(NU), Val(C)
         )
-        w0 += Int32(32 * NW)
+        u0 += Int32(32 * NU)
     end
     total = simd_sums(acc)
     for c in 1:C
@@ -95,16 +130,16 @@ function qgemv_kernel!(
 end
 
 # out[i, t] = W[i, tokens[t] + 1] as Float32
-function qembed_kernel!(out, P, SO, tokens, ::Val{BITS}, ::Val{G}) where {BITS, G}
+function qembed_kernel!(
+            out, P, SO, tokens, ::Val{BITS}, ::Val{G}
+        ) where {BITS, G}
     idx = Int32(thread_position_in_grid().x)
     h   = Int32(size(out, 1))
     if idx <= Int32(length(out))
-        i    = (idx - Int32(1)) % h
-        t    = (idx - Int32(1)) ÷ h + Int32(1)
-        col  = @inbounds tokens[t] + Int32(1)
-        K    = Int32(32 ÷ BITS)
-        word = @inbounds P[i ÷ K + Int32(1), col]
-        code = (word >> UInt32(BITS * (i % K))) & UInt32((1 << BITS) - 1)
+        i      = (idx - Int32(1)) % h
+        t      = (idx - Int32(1)) ÷ h + Int32(1)
+        col    = @inbounds tokens[t] + Int32(1)
+        code   = code_at(P, i, col, Val(BITS))
         sc, of = unpack_params(@inbounds SO[i ÷ Int32(G) + Int32(1), col])
         @inbounds out[idx] = sc * Float32(code) + of
     end
@@ -116,11 +151,9 @@ function expand_kernel!(out, P, SO, ::Val{BITS}, ::Val{G}) where {BITS, G}
     idx = Int32(thread_position_in_grid().x)
     nin = Int32(size(out, 1))
     if idx <= Int32(length(out))
-        i    = (idx - Int32(1)) % nin
-        j    = (idx - Int32(1)) ÷ nin + Int32(1)
-        K    = Int32(32 ÷ BITS)
-        word = @inbounds P[i ÷ K + Int32(1), j]
-        code = (word >> UInt32(BITS * (i % K))) & UInt32((1 << BITS) - 1)
+        i      = (idx - Int32(1)) % nin
+        j      = (idx - Int32(1)) ÷ nin + Int32(1)
+        code   = code_at(P, i, j, Val(BITS))
         sc, of = unpack_params(@inbounds SO[i ÷ Int32(G) + Int32(1), j])
         @inbounds out[idx] = Float16(sc * Float32(code) + of)
     end
@@ -129,27 +162,33 @@ end
 
 # ---- operations ------------------------------------------------------------
 
-words_per_group(Q::QuantizedMatrix) = Q.group * Q.bits ÷ 32
-
 function group_sums(Q::QMat, x)
     ng = Q.in ÷ Q.group
     xs = alloc(ng)
     launch(
-        group_sums_kernel!, xs, x, 1f0 / words_per_group(Q), Val(Q.group);
+        group_sums_kernel!, xs, x,
+        Float32(unit_codes(Q.bits)) / Float32(Q.group), Val(Q.group);
         threads = 128, groups = cld(ng, 128)
     )
     return xs
 end
 
-const Q_NW = 2
-const Q_C  = 2
-const Q_S  = 4
+# Units a lane takes a step, outputs a simdgroup computes, simdgroups in a
+# threadgroup, for each width.
+const Q_TUNE = Dict(
+    4 => (nu = 2, c = 2, s = 4),
+    5 => (nu = 1, c = 2, s = 4),
+    6 => (nu = 1, c = 2, s = 4),
+    8 => (nu = 2, c = 2, s = 4),
+)
 
-function qgemv!(y, Q::QMat, x, xs)
+function qgemv!(y, Q::QMat, x, xs; tune = Q_TUNE[Q.bits])
+    uw = unit_words(Q.bits)
     launch(
         qgemv_kernel!, y, Q.codes, Q.params, x, xs,
-        Val(Q.bits), Val(words_per_group(Q)), Val(Q_NW), Val(Q_C), Val(Q_S);
-        threads = 32Q_S, groups = cld(size(Q, 2), Q_S * Q_C)
+        Val(Q.bits), Val(uw), Val(Q.group ÷ unit_codes(Q.bits)),
+        Val(tune.nu), Val(tune.c), Val(tune.s);
+        threads = 32tune.s, groups = cld(size(Q, 2), tune.s * tune.c)
     )
     return y
 end

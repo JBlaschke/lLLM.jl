@@ -18,6 +18,11 @@ maxdiff(a, b) = maximum(abs, Array(a) - b)
 
 rounded(x) = Float32.(Float16.(x))
 
+# groups that fill whole words at each width
+const QGROUPS = Dict(
+    4 => (8, 16, 64), 5 => (32, 64), 6 => (16, 48, 64), 8 => (4, 8, 64)
+)
+
 # The matrices of the layers are rounded. The embedding is not (it is read
 # in Float32), and the head is rounded only for a product on several
 # columns (`head = true`).
@@ -38,7 +43,7 @@ end
 @testset "matrices: one column and several, both widths" begin
     rng = Xoshiro(7)
     # outputs not a multiple of 8, inputs that leave lanes idle
-    for bits in (4, 8), group in (8, 16, 64), (nin, nout) in (
+    for bits in (4, 5, 6, 8), group in QGROUPS[bits], (nin, nout) in (
                 (128, 37), (192, 1), (64, 9), (1024, 130)
             )
         nin % group == 0 || continue
@@ -66,7 +71,7 @@ function quantized_dir(f, bits)
     end
 end
 
-for bits in (4, 8)
+for bits in (4, 5, 6, 8)
     quantized_dir(bits) do dir
         cpu  = load_model(dir)
         near = rounded_model(cpu)
