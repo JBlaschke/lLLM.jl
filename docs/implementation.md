@@ -668,3 +668,169 @@ Acceptance:
   precompile run, if you built both;
 - the offline suite passes (13101 pass and 3 broken before this unit),
   in well under a minute; `test_metal` and `live_metal` still pass.
+
+## Wave 7 (milestone 4: quantized weights)
+
+### Unit `quant`: 4-bit and 8-bit weights, quantized by lLLM
+
+Decision 3 of the plan is taken: lLLM quantizes a model from its
+safetensors files and stores the result as a model of its own; reading
+GGUF and MLX files is milestone 8 and not part of this unit. Read
+`docs/measurements.md`, sections 1 (the 4-bit kernel and its layout), 2
+(mapped files), 5 and 7 (where a decode step and a prefill go), and
+`bench/probe_q4.jl`, and sections 3, 6, 11, 13, 15 and 17 of
+`docs/architecture.md` first.
+
+Owns: a new `src/quantize.jl`, `test/test_quantize.jl`,
+`test/test_metal_quant*.jl`, `test/live_quant*.jl`,
+`test/live_metal_quant*.jl`, a new `bench/quant.jl`, a new section 20
+of `docs/architecture.md`, a new section 10 of `docs/measurements.md`,
+a section on quantized models in `docs/guide.md`. May change, as little
+as the work needs and with the results for models that are not
+quantized unchanged: `src/safetensors.jl` (new element types),
+`src/store.jl`, `src/model.jl`, `src/ops/reference.jl`,
+`src/serve/main.jl` (the new command), `ext/lLLMMetalExt/`,
+`app/precompile_app.jl`, `app/fixture.jl`, `app/smoke.jl`,
+`docs/site/api.md`, `bench/README.md`, and the sections of
+`docs/architecture.md` of the files changed. For this unit the rule
+about `src/lLLM.jl` is lifted for one line, the `include` of
+`quantize.jl`. No new dependency.
+
+The scheme (as probed; `group` and `bits` are parameters):
+
+- A weight matrix, stored `(in, out)`, is quantized for each output in
+  groups of `group` consecutive inputs (default 64). A group has a scale
+  and an offset, stored as `Float16`, and each weight a code of `bits`
+  bits (4 or 8): `w = scale * code + offset`. That is 4.5 or 8.5 bits a
+  weight.
+- Every two-dimensional weight is quantized, the embedding (and the
+  head, when it is not tied) included. The norm weights stay as they
+  are. `bits` may differ between tensors of one file, so that a later
+  change can keep, say, the embedding at 8 bits.
+- `in` must be a multiple of `group`, and `group` of 8; otherwise
+  `ArgumentError`. The test models (hidden size 64) need a smaller group
+  than 64 for some matrices; choose it by the keyword.
+- How a group's scale and offset are chosen is yours: the smallest and
+  largest weight (the probe), or a narrower range that lowers the
+  squared error. Measure both (below) and keep the better one. The file
+  format must not depend on the choice.
+
+What to build:
+
+- The file. A quantized model is a model directory like any other
+  (`config.json`, `generation_config.json`, the tokenizer files, copied)
+  whose weights are one `model.safetensors` with the packed codes, the
+  scales and the offsets as tensors, under names derived from the
+  original tensor names, and with the format, its version, `bits`,
+  `group` and the source (`org/name` and commit) in the file's
+  `__metadata__`. Lay the tensors out so that the GPU can use the mapped
+  file without a copy (section 15: alignment). Write the layout down in
+  section 20 exactly: the next milestone that touches it (8) maps MLX
+  files onto the same arrays. A file of a newer version of the format,
+  or with tensors missing, raises `FormatError`.
+- `quantize_model(source; bits = 4, group = 64, dest = nothing, cache =
+  hf_cache_dir(), progress = nothing) -> String`, exported, with a
+  docstring. `source` is what `model_dir` accepts. Without `dest` the
+  result goes into the same cache, in its layout, as the model
+  `<org>/<name>-q4` or `-q8`, with the source's commit as the snapshot
+  name; with a source that is a plain directory `dest` is required. It
+  works tensor by tensor on the mapped source, so that a 30 GB model can
+  be quantized on this machine; the weights file is written under
+  another name and renamed when complete, and `refs/main` is written
+  last, as `download_model` does. A model that is already quantized
+  raises `ArgumentError`.
+- `lllm quantize <model> [--bits 4|8] [--models-dir DIR]`: progress on
+  standard error, the directory of the result on standard output.
+  `lllm models` and `lllm serve` need no change if `list_models` finds
+  the result; check that they do.
+- The CPU. `load_model(dir; device = :cpu)` of a quantized model gives
+  the plain `Model` of section 13 with the weights expanded to
+  `Float32`. That is the reference: the reference operations do not
+  change, and the GPU is tested against it.
+- The GPU. `load_model(dir; device = :metal)` keeps the weights packed.
+  `linear` of one column is the kernel of the probe, adapted (the sums
+  of `x` over the groups are computed once for the matrices that
+  multiply the same `x`: `q`, `k`, `v`; `gate`, `up`). `embed` expands
+  the columns it needs. For several columns (prefill) there is no
+  library product on packed weights: the first thing to try is to
+  expand a matrix to `Float16` into a scratch array that is reused, and
+  to use the library product on it; measure it, and do better if it
+  costs more than the acceptance allows. The scratch memory is freed or
+  kept on purpose, and counted (section 13: temporaries). An 8-bit
+  kernel as well; it may be slower per weight than the 4-bit one, say
+  by how much.
+- `app/precompile_app.jl` runs a made-up quantized model too, so that
+  the new kernels are in the image of the compiled `lllm`. You need not
+  build the bundle; the reviewer does.
+- `bench/quant.jl <model> [bits ...]`: quality and speed of a model and
+  its quantized forms, in the tables of the acceptance below.
+- Documents: section 20 of the architecture (the type or types, the file
+  layout, the functions, the kernels); the guide (how to quantize, what
+  it costs and gains, which form to choose, with your numbers);
+  `docs/site/api.md` (a new source file with an exported name needs its
+  name in a `Pages` list, or the site does not build: check with
+  `julia --project=docs docs/make.jl`).
+
+Safety: as in the units before. The machine is shared. One GPU process
+at a time; develop on made-up models and Qwen3-0.6B; Qwen3-4B for the
+measurements only, one process at a time, when `pgrep -fl lllm` shows no
+`lllm serve` with a model loaded that is not the user's idle one, and
+stop above 16 GB of allocated GPU memory. Download nothing. Do not write
+into the Hugging Face cache: quantized models go to the scratch
+directory (`dest`, or a `cache` there), and you delete them when you
+finish (the 4B at 8 bits is 4.3 GB). The user's `sllm serve` and its
+`lllm serve` child are in use, also by you: never stop or signal them.
+Commit when the CPU side is complete and its tests pass, before the GPU
+work, and again at the end.
+
+Acceptance:
+
+- offline (`test/test_quantize.jl`, no GPU): the packing and unpacking
+  of codes for both widths and several group sizes; the error of every
+  weight within half a scale step plus the rounding of scale and offset
+  to `Float16` (for the smallest-and-largest choice; the bound you can
+  state for the other); a constant group, a group with one outlier, a
+  matrix whose `in` is not a multiple of the group; a made-up model
+  quantized with `quantize_model`, found by `list_models` and loaded on
+  the CPU, its logits close to those of the source (state how close);
+  the errors named above; the `quantize` command on that model;
+- on the GPU (`LLLM_METAL=1`, made-up models): the logits of a quantized
+  model equal the CPU's on the same directory within the tolerance that
+  `test_metal_model.jl` uses for 16-bit weights, for one token and for a
+  chunk, at 4 and 8 bits; no temporaries are left behind (the test of
+  `test_metal_model.jl`, for a quantized model);
+- quality, on Qwen3-0.6B and Qwen3-4B, at 4 and 8 bits, against the
+  16-bit model, on the prompts of the recorded fixtures of the 0.6B and
+  at least 1000 positions of ordinary text in all: the share of
+  positions with the same most likely token, the mean and the largest
+  Kullback-Leibler divergence of the next-token distribution, and for
+  the 0.6B the largest difference of the logits from the recorded
+  `transformers` values. One table, both ways of choosing the range.
+  There is no number to reach; if 4 bits give another most likely token
+  at more than one position in ten on the 4B, stop and report before the
+  speed work;
+- in use: through `lllm serve` with the quantized 0.6B and the quantized
+  4B at 4 bits (`--models-dir` in the scratch directory), the tool-call
+  turn of `test/live_serve.jl` (or your own, like it): say what came
+  back, also when it is not a tool call;
+- speed, `bench/quant.jl`, quiet machine, `uptime` beside every number,
+  16-bit and quantized measured in the same minutes: decode of the 4B
+  at 4 bits at 60 tok/s or better with a short context (16-bit: 34 to
+  36), and the rate after 6000 tokens; prefill of 2000 tokens on the 4B
+  at 4 bits at 80 per cent or more of the 16-bit rate; the 0.6B at 4
+  bits not under 120 tok/s (16-bit: 135; it is bound by the number of
+  launches); the 8-bit numbers beside them. If a target is not reached,
+  say what limits it, with numbers;
+- memory: the allocated GPU size after loading the 4B at 4 bits within
+  100 MB of the size of its weights file, and what a prefill adds (the
+  scratch array) stated;
+- time and peak memory (`/usr/bin/time -l`) of `lllm quantize` on the
+  4B, and the size of the result;
+- the offline suite passes (13101 pass and 3 broken before this unit,
+  on Julia 1.13), in well under a minute; `test_metal` and `live_metal`
+  still pass with unchanged numbers for 16-bit weights; `live_serve`
+  passes; `julia --project=docs docs/make.jl` builds the site.
+
+Not part of the unit: the 8B and 14B models (the milestone's own
+numbers). They need downloads; the reviewer measures them after the
+merge.

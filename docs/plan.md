@@ -8,8 +8,9 @@ the same OpenAI and Anthropic endpoints.
 
 Status: milestones 0 to 3b are done (section 4), and of milestone 7 the
 compiled `lllm` and the documentation for users; milestone 4 is next
-and waits for decision 3 of section 7. The contracts between files are in
-`docs/architecture.md`, the work units in `docs/implementation.md`.
+(decision 3 of section 7 is taken: lLLM quantizes from safetensors). The
+contracts between files are in `docs/architecture.md`, the work units in
+`docs/implementation.md`.
 
 ## 1. Is Julia possible? Yes
 
@@ -316,10 +317,12 @@ path and depot, which `bin/lllm` now drops. Open: `lllm serve` frees
 nothing on SIGTERM and prints Julia's backtrace; a turn that sLLM
 interrupts loses tool calls the client may have seen.
 
-**4. Quantized weights.** 8-bit and 4-bit, quantized by lLLM from
-safetensors and stored, or read from GGUF or MLX files (decision 3).
-*Done when* an 8B model at 4 bits decodes at 40 tok/s or better and a
-14B model fits.
+**4. Quantized weights.** 4-bit and 8-bit, quantized by lLLM from the
+safetensors files and stored as a model of its own (decision 3; unit
+`quant` of `docs/implementation.md`). The scheme is the one of the
+milestone 0 probe: for each output, groups of 64 inputs, each with a
+scale and an offset, 4.5 or 8.5 bits a weight. *Done when* an 8B model
+at 4 bits decodes at 40 tok/s or better and a 14B model fits.
 
 **5. Constrained output.** JSON schema to token masks; `tool_choice` and
 `response_schema` enforced; tool-call arguments always valid JSON.
@@ -339,6 +342,16 @@ of 6.9 s (`docs/app.md`, section 9 of the measurements). The workflows have
 not run on GitHub. *Documentation for users (done):* `README.md` and
 `docs/guide.md`. *Left:* a command to download a model, signing and
 notarisation, other platforms.
+
+**8. Quantized files of others.** Read GGUF and MLX files, so that a
+4-bit model can be downloaded as it is, without the 16-bit file (5 GB
+instead of 16 GB for an 8B model), and the many models published in
+these formats can be used. The last milestone, by the user's decision:
+it adds file formats and nothing the engine needs. MLX's usual 4-bit
+form appears to be the scheme of milestone 4 (groups of 64, a scale and
+an offset each), which would make its reader small; GGUF has many
+quantization types, each needing a kernel or a conversion when the file
+is loaded. Neither was checked against a file yet.
 
 Milestone 3 comes before 4 so that the whole path, from opencode to the
 GPU, exists early with a small model, and later work is measured in use.
@@ -376,7 +389,9 @@ little if it has to be abandoned at the gate.
 3. **Quantized format.** Quantize in lLLM from safetensors (simplest,
    but downloads the full 16-bit file), or read existing 4-bit files
    (GGUF has the widest choice and small downloads, and a more involved
-   format). Proposed: decide after milestone 0, with the disk in mind.
+   format). Decided on 27 December 2026: quantize in lLLM first
+   (milestone 4), because the kernel is the risk and this reaches the
+   speed test soonest; GGUF and MLX files are milestone 8, the last.
 4. **In the `sllm` executable, or only as a Julia package?** Decided in
    milestone 3b: neither. lLLM is its own process, `lllm`, that sLLM
    starts or accepts.
