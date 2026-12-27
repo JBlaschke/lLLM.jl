@@ -13,6 +13,8 @@ function _on_gpu(raw::Array)
 end
 
 function _matrix(w, name, dims...)
+    q = lLLM._qtensors(w, name, dims)
+    q === nothing || return _quantized(q)
     haskey(w, name) || throw(FormatError("tensor $name is missing"))
     info = w[name]
     Tuple(reverse(info.shape)) == dims || throw(FormatError(

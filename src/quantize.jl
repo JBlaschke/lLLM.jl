@@ -65,6 +65,10 @@ function dequantize(q::QuantizedMatrix, cols = 1:size(q, 2))
     return out
 end
 
+# The products of several matrices with the same x; the Metal extension
+# shares what they can between them.
+linears(x, Ws...) = map(W -> linear(W, x), Ws)
+
 linear(Q::QuantizedMatrix, x) = dequantize(Q)' * x
 embed(Q::QuantizedMatrix, tokens) = dequantize(Q, Int.(tokens) .+ 1)
 _cache_array(::QuantizedMatrix{<:Array}, dims...) = Array{Float32}(undef, dims...)
