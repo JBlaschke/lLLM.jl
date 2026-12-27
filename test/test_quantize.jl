@@ -3,17 +3,36 @@ using Random
 const TINY = joinpath(FIXTURES, "tiny-qwen3")
 const TOKS = joinpath(FIXTURES, "tiny-tokenizer")
 
-# the codes of a quantized matrix, unpacked by hand from the words
+# the codes of a quantized matrix, read from the stream of bits of each
+# column (section 20): code k at stream bits bits * k to bits * k + bits - 1
 function unpack(q)
-    per  = 32 ÷ q.bits
-    mask = UInt32(2^q.bits - 1)
-    out  = zeros(Int, q.in, size(q, 2))
-    for j in 1:size(q, 2), i in 1:q.in
-        word      = q.codes[(i - 1) ÷ per + 1, j]
-        out[i, j] = Int((word >> (q.bits * ((i - 1) % per))) & mask)
+    out = zeros(Int, q.in, size(q, 2))
+    for j in 1:size(q, 2)
+        stream = [
+            (w >> b) & 1 == 1 for w in q.codes[:, j] for b in 0:31
+        ]
+        for i in 1:q.in
+            out[i, j] = sum(
+                Int(stream[(i - 1) * q.bits + b + 1]) << b
+                for b in 0:q.bits - 1
+            )
+        end
     end
     return out
 end
+
+# the words of codes written as one number, lowest code lowest
+function words_of(codes, bits)
+    total = sum(BigInt(c) << (bits * (k - 1)) for (k, c) in enumerate(codes))
+    n     = cld(bits * length(codes), 32)
+    return UInt32[(total >> (32 * (w - 1))) & 0xffffffff for w in 1:n]
+end
+
+# the groups that suit each width (group * bits a multiple of 32)
+const GROUPS = Dict(
+    4 => (8, 16, 32, 64), 5 => (32, 64, 96), 6 => (16, 32, 48, 64),
+    8 => (4, 8, 32, 64)
+)
 
 # scale and offset of group k of column j, as Float32 of the Float16 values
 function params(q, k, j)
@@ -59,11 +78,30 @@ group_error(W, D, k, j, g) =
     @test lLLM.dequantize(q) == W
     @test size(q) == (8, 1)
     @test size(q, 1) == 8 && size(q, 2) == 1
+
+    # 5 and 6 bits: a code crosses a word, the stream goes on in the next
+    for (bits, group) in ((5, 32), (6, 16), (6, 32), (5, 64))
+        codes = [(7k + 3) % 2^bits for k in 0:group - 1]
+        codes[1] = 0
+        codes[2] = 2^bits - 1
+        W = reshape(Float32.(codes), group, 1)
+        q = lLLM.quantize_matrix(W; bits, group, range = :minmax)
+        @test vec(q.codes) == words_of(codes, bits)
+        @test vec(unpack(q)) == codes
+        @test lLLM.dequantize(q) == W
+        @test size(q.codes) == (group * bits ÷ 32, 1)
+    end
+    W = reshape(Float32.(0:31), 32, 1)
+    q = lLLM.quantize_matrix(W; bits = 5, group = 32, range = :minmax)
+    # codes 0 to 5 fill 30 bits, code 6 (110) has its low two bits (10) in
+    # the top of word 1 and its high bit in the bottom of word 2
+    @test q.codes[1] >> 30 == 0b10
+    @test q.codes[2] & 1 == 1
 end
 
-@testset "packing for both widths and several group sizes" begin
+@testset "packing for the four widths and several group sizes" begin
     rng = Xoshiro(1)
-    for bits in (4, 8), group in (8, 16, 32, 64), range in (:minmax, :search)
+    for bits in (4, 5, 6, 8), group in GROUPS[bits], range in (:minmax, :search)
         W = randn(rng, Float32, 2group, 7) .* 0.05f0
         q = lLLM.quantize_matrix(W; bits, group, range)
         @test q.bits == bits && q.group == group && q.in == 2group
@@ -84,7 +122,7 @@ end
 
 @testset "the error of a weight, smallest and largest as the range" begin
     rng = Xoshiro(2)
-    for bits in (4, 8), group in (8, 32, 64)
+    for bits in (4, 5, 6, 8), group in (GROUPS[bits][1], 32, 64)
         for scale in (1f-4, 0.02f0, 3f0, 300f0)
             W = randn(rng, Float32, 128, 9) .* scale .+ 0.3f0 * scale
             q = lLLM.quantize_matrix(W; bits, group, range = :minmax)
@@ -97,7 +135,7 @@ end
     rng = Xoshiro(3)
     W   = randn(rng, Float32, 256, 12) .* 0.02f0
     W .*= 1f0 .+ 8f0 .* (rand(rng, Float32, 256, 12) .< 0.02f0)
-    for bits in (4, 8), group in (16, 64)
+    for bits in (4, 5, 6, 8), group in (32, 64)
         a  = lLLM.quantize_matrix(W; bits, group, range = :minmax)
         b  = lLLM.quantize_matrix(W; bits, group, range = :search)
         Da = lLLM.dequantize(a)
@@ -119,7 +157,7 @@ end
 @testset "constant groups, an outlier, zeros" begin
     W = fill(0.1f0, 64, 2)
     W[:, 2] .= 0
-    for range in (:minmax, :search), bits in (4, 8)
+    for range in (:minmax, :search), bits in (4, 5, 6, 8)
         q = lLLM.quantize_matrix(W; bits, group = 64, range)
         D = lLLM.dequantize(q)
         @test D[:, 1] == fill(Float32(Float16(0.1)), 64)
@@ -154,11 +192,25 @@ end
     @test_throws ArgumentError lLLM.quantize_matrix(W; group = 12)
     @test_throws ArgumentError lLLM.quantize_matrix(W; group = 0)
     @test_throws ArgumentError lLLM.quantize_matrix(W; bits = 3, group = 32)
+    @test_throws ArgumentError lLLM.quantize_matrix(W; bits = 7, group = 32)
     @test_throws ArgumentError lLLM.quantize_matrix(W; bits = 16, group = 32)
+    # the codes of a group must fill whole words
+    @test_throws ArgumentError lLLM.quantize_matrix(
+        zeros(Float32, 48, 1); bits = 5, group = 16
+    )
+    @test_throws ArgumentError lLLM.quantize_matrix(
+        zeros(Float32, 48, 1); bits = 4, group = 4
+    )
+    @test lLLM.quantize_matrix(
+        zeros(Float32, 48, 1); bits = 6, group = 16
+    ) isa QuantizedMatrix
+    @test lLLM.quantize_matrix(
+        zeros(Float32, 48, 1); bits = 8, group = 4
+    ) isa QuantizedMatrix
     @test_throws ArgumentError lLLM.quantize_matrix(
         W; group = 32, range = :median
     )
-    @test_throws ArgumentError quantize_model(TINY; bits = 5, dest = "x")
+    @test_throws ArgumentError quantize_model(TINY; bits = 7, dest = "x")
     @test_throws ArgumentError quantize_model(TINY; group = 7, dest = "x")
 end
 
@@ -173,7 +225,7 @@ end
     @test linear(q, X) ≈ D' * X
     @test embed(q, Int32[0, 19, 4]) == D[:, [1, 20, 5]]
     @test size(lLLM._cache_array(q, 3, 2)) == (3, 2)
-    @test sprint(show, q) == "QuantizedMatrix(64 x 20, 4 bits, group 32)"
+    @test sprint(show, q) == "QuantizedMatrix(64 x 20, 5 bits, group 32)"
 end
 
 @testset "uint32 tensors in a safetensors file" begin
@@ -209,7 +261,7 @@ cosine(a, b)   = sum(a .* b) / sqrt(sum(abs2, a) * sum(abs2, b))
     ref = logits(load_model(TINY), ids)
     tiny_cache() do cache
         @test list_models(cache) == ["test/tiny"]
-        for (bits, least) in ((8, 0.999), (4, 0.9))
+        for (bits, least) in ((8, 0.999), (6, 0.99), (5, 0.97), (4, 0.9))
             progress = Tuple[]
             out = quantize_model(
                 "test/tiny"; bits, group = 32, cache,
@@ -268,7 +320,7 @@ cosine(a, b)   = sum(a .* b) / sqrt(sum(abs2, a) * sum(abs2, b))
         # again: the same directory is written over
         quantize_model("test/tiny"; group = 32, cache)
         @test_throws ArgumentError quantize_model(
-            "test/tiny-q4"; group = 32, cache
+            "test/tiny-q5"; group = 32, cache
         )
         @test_throws ArgumentError quantize_model("test/nothing"; cache)
         # 64 is no group for a matrix of 32 inputs
@@ -301,7 +353,7 @@ end
         )
         @test_throws ArgumentError quantize_model(
             TINY; group = 32, dest = joinpath(tmp, "b"),
-            classes = (embed = 5,)
+            classes = (embed = 7,)
         )
         out = quantize_model(
             TINY; group = 32, dest = joinpath(tmp, "c"),
@@ -313,7 +365,7 @@ end
         bits(name, dims) = lLLM._qtensors(w, name, dims).bits
         @test bits("model.embed_tokens.weight", (64, 256)) == 8
         @test bits("model.layers.0.mlp.up_proj.weight", (64, 32)) == 8
-        @test bits("model.layers.0.self_attn.q_proj.weight", (64, 96)) == 4
+        @test bits("model.layers.0.self_attn.q_proj.weight", (64, 96)) == 5
     end
 end
 
@@ -322,11 +374,11 @@ end
         w     = open_weights(TINY)
         names = sort!(collect(keys(w)))
         filter!(!=("lm_head.weight"), names)
-        bitsfor(n) = startswith(n, "model.embed") ? 8 : 4
+        bitsfor(n) = startswith(n, "model.embed") ? 6 : 5
         plan = lLLM._plan(w, names, 32, bitsfor)
         meta = Dict(
             "format" => "lllm-quant", "version" => "1", "group" => "32",
-            "bits"   => "4"
+            "bits"   => "5"
         )
         path = joinpath(tmp, "model.safetensors")
         lLLM._write_quantized(path, w, plan, 32, meta, :minmax, nothing)
@@ -344,9 +396,9 @@ end
         end
         qw = open_weights(tmp)
         q  = lLLM._qtensors(qw, "model.embed_tokens.weight", (64, 256))
-        @test q.bits == 8
+        @test q.bits == 6
         q  = lLLM._qtensors(qw, "model.layers.0.mlp.up_proj.weight", (64, 32))
-        @test q.bits == 4
+        @test q.bits == 5
     end
 end
 
@@ -448,18 +500,18 @@ end
         end
         dir = strip(String(take!(buf)))
         @test dir == joinpath(
-            cache, "models--test--tiny-q4", "snapshots", "abc123"
+            cache, "models--test--tiny-q5", "snapshots", "abc123"
         )
         names = IOBuffer()
         @test lLLM.main(["models", "--models-dir", cache]; output = names) == 0
-        @test split(String(take!(names))) == ["test/tiny", "test/tiny-q4"]
+        @test split(String(take!(names))) == ["test/tiny", "test/tiny-q5"]
     end
 
     redirect_stderr(devnull) do
         out = IOBuffer()
         for args in (
                 ["quantize"], ["quantize", "a", "b"],
-                ["quantize", "a", "--bits", "5"],
+                ["quantize", "a", "--bits", "7"],
                 ["quantize", "a", "--group", "12"],
                 ["quantize", "a", "--json"], ["quantize", "a", "--bits"]
             )

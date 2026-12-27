@@ -1,4 +1,4 @@
-# 4-bit and 8-bit weights, quantized by lLLM.
+# 4, 5, 6 and 8-bit weights, quantized by lLLM.
 # The contract is docs/architecture.md, section 20.
 
 export QuantizedMatrix, quantize_model
@@ -6,13 +6,19 @@ export QuantizedMatrix, quantize_model
 const QUANT_FORMAT  = "lllm-quant"
 const QUANT_VERSION = 1
 
+# The width of `quantize_model` and `lllm quantize` when none is given.
+const DEFAULT_BITS  = 5
+const QUANT_WIDTHS  = (4, 5, 6, 8)
+
 """
     QuantizedMatrix(codes, params, in, bits, group)
 
-A weight matrix stored `(in, out)` as codes of `bits` (4 or 8) bits in
-groups of `group` consecutive inputs for each output, `w = scale * code +
-offset`. `codes` is `(in * bits ÷ 32, out)` of `UInt32`, the codes of
-inputs `8w - 7` to `8w` (4 bits) in word `w`, the first in the lowest bits;
+A weight matrix stored `(in, out)` as codes of `bits` (4, 5, 6 or 8) bits
+in groups of `group` consecutive inputs for each output, `w = scale * code +
+offset`. `codes` is `(in * bits ÷ 32, out)` of `UInt32`: the codes of one
+output are a stream of bits, code `k` (0-based) at stream bits `bits * k` to
+`bits * k + bits - 1`, the first bit of the stream the lowest of the first
+word; a code that crosses a word continues in the lowest bits of the next.
 `params` is `(in ÷ group, out)` of `UInt32`, the scale (`Float16`) in the
 low and the offset in the high 16 bits. The arrays are on the host
 (`Matrix{UInt32}`) or on the GPU. `size` is `(in, out)`.
@@ -51,15 +57,20 @@ end
 # The columns `cols` of the matrix as `Float32`.
 function dequantize(q::QuantizedMatrix, cols = 1:size(q, 2))
     out  = Matrix{Float32}(undef, q.in, length(cols))
-    per  = 32 ÷ q.bits
-    mask = UInt32(1 << q.bits - 1)
+    bits = q.bits
+    mask = UInt32(1 << bits - 1)
     Threads.@threads for c in eachindex(cols)
         j = cols[c]
         for i in 0:q.in - 1
-            word      = q.codes[i ÷ per + 1, j]
-            code      = (word >> (q.bits * (i % per))) & mask
-            s, o      = _scale_offset(q.params[i ÷ q.group + 1, j])
-            out[i + 1, c] = s * Float32(code) + o
+            p    = bits * i
+            w    = p >> 5 + 1
+            sh   = p & 31
+            code = q.codes[w, j] >> sh
+            if sh + bits > 32
+                code |= q.codes[w + 1, j] << (32 - sh)
+            end
+            s, o = _scale_offset(q.params[i ÷ q.group + 1, j])
+            out[i + 1, c] = s * Float32(code & mask) + o
         end
     end
     return out
@@ -160,6 +171,22 @@ function _group!(c, c2, w, levels, search)
     return _pack_params(s, o)
 end
 
+# The codes `c` of one group as a stream of bits in the words `out`.
+function _pack!(out, c, bits)
+    fill!(out, UInt32(0))
+    for t in 0:length(c) - 1
+        p  = bits * t
+        w  = p >> 5 + 1
+        sh = p & 31
+        v  = UInt32(c[t + 1])
+        out[w] |= v << sh
+        if sh + bits > 32
+            out[w + 1] |= v >> (32 - sh)
+        end
+    end
+    return out
+end
+
 function _cause(e)
     while true
         if e isa TaskFailedException
@@ -173,25 +200,29 @@ function _cause(e)
 end
 
 function _check_scheme(bits, group)
-    bits in (4, 8) || throw(ArgumentError("bits must be 4 or 8, got $bits"))
-    group > 0 && group % 8 == 0 || throw(ArgumentError(
-        "group must be a positive multiple of 8, got $group"
+    bits in QUANT_WIDTHS || throw(ArgumentError(
+        "bits must be 4, 5, 6 or 8, got $bits"
+    ))
+    group > 0 && group * bits % 32 == 0 || throw(ArgumentError(
+        "group must be a positive multiple of $(32 ÷ gcd(bits, 32)) " *
+        "for $bits bits (the codes of a group fill whole words), got $group"
     ))
     return nothing
 end
 
 """
-    quantize_matrix(W; bits = 4, group = 64, range = :search) -> QuantizedMatrix
+    quantize_matrix(W; bits = DEFAULT_BITS, group = 64, range = :search) -> QuantizedMatrix
 
 Quantize a `Float32` matrix stored `(in, out)`. `in` must be a multiple of
-`group`, and `group` of 8, else `ArgumentError`. `range = :minmax` takes
+`group`, and `group * bits` of 32, else `ArgumentError`. `range = :minmax` takes
 the smallest and the largest weight of a group as the ends of its range;
 `:search` also tries narrower ranges and refits the scale and offset, and
 keeps what gives the least squared error of the group.
 """
 function quantize_matrix(
             W::AbstractMatrix{Float32};
-            bits::Integer = 4, group::Integer = 64, range::Symbol = :search
+            bits::Integer = DEFAULT_BITS, group::Integer = 64,
+            range::Symbol = :search
         )
     _check_scheme(bits, group)
     range in (:search, :minmax) || throw(ArgumentError(
@@ -203,7 +234,6 @@ function quantize_matrix(
     ))
     ng     = nin ÷ group
     gw     = group * bits ÷ 32
-    per    = 32 ÷ bits
     levels = (1 << bits) - 1
     codes  = Matrix{UInt32}(undef, nin * bits ÷ 32, nout)
     params = Matrix{UInt32}(undef, ng, nout)
@@ -215,13 +245,7 @@ function quantize_matrix(
             for k in 1:ng
                 w = view(W, (k - 1) * group + 1:k * group, j)
                 params[k, j] = _group!(c, c2, w, levels, search)
-                for u in 1:gw
-                    word = UInt32(0)
-                    for t in 0:per - 1
-                        word |= UInt32(c[(u - 1) * per + t + 1]) << (bits * t)
-                    end
-                    codes[(k - 1) * gw + u, j] = word
-                end
+                _pack!(view(codes, (k - 1) * gw + 1:k * gw, j), c, bits)
             end
         end
     catch e
@@ -246,8 +270,8 @@ function _quant_info(w::WeightFiles)
             "lLLM reads ($QUANT_VERSION)"
         )
         group = tryparse(Int, get(st.metadata, "group", ""))
-        (group === nothing || group <= 0 || group % 8 != 0) &&
-            bad("the group size is missing or not a multiple of 8")
+        (group === nothing || group <= 0) &&
+            bad("the group size is missing or not positive")
         return (version = version, group = group)
     end
     return nothing
@@ -281,8 +305,8 @@ function _qtensors(w::WeightFiles, name, dims)
     pi    = w[p]
     words = length(ci.shape) == 2 ? ci.shape[2] : 0
     bits  = words == 0 ? 0 : 32 * words ÷ nin
-    if ci.dtype != :U32 || pi.dtype != :F16 || bits ∉ (4, 8) ||
-            32 * words != bits * nin || ci.shape != [nout, words] ||
+    if ci.dtype != :U32 || pi.dtype != :F16 || bits ∉ QUANT_WIDTHS ||
+            info.group * bits % 32 != 0 || 32 * words != bits * nin || ci.shape != [nout, words] ||
             pi.shape != [nout, ng, 2]
         throw(FormatError(
             "tensors $c and $p do not describe a $nin x $nout matrix " *
@@ -386,11 +410,11 @@ _support_files = ["config.json", "generation_config.json", "tokenizer.json",
     "tokenizer_config.json"]
 
 """
-    quantize_model(source; bits = 4, group = 64, dest = nothing,
+    quantize_model(source; bits = 5, group = 64, dest = nothing,
         cache = hf_cache_dir(), progress = nothing, range = :search,
         classes = (;)) -> String
 
-Quantize the model `source` (what `model_dir` accepts) to `bits` (4 or 8)
+Quantize the model `source` (what `model_dir` accepts) to `bits` (4, 5, 6 or 8)
 and return the directory of the result, a model directory like any other.
 Every two-dimensional weight, the embedding and an untied head included,
 becomes codes in groups of `group` inputs with a `Float16` scale and
@@ -398,7 +422,7 @@ offset; the norm weights stay. The weights are read tensor by tensor from
 the mapped files and written to `model.safetensors`, so the model need not
 fit in memory.
 
-Without `dest` the result is the model `<source>-q4` (`-q8`) in `cache`,
+Without `dest` the result is the model `<source>-q<bits>` in `cache`,
 with the snapshot name of the source (`source` is looked up in `cache`, then
 in `hf_cache_dir()`); a `source` that is a directory needs `dest`. A model
 that is already quantized raises `ArgumentError`, and so does an input
@@ -414,7 +438,7 @@ result loads like any other.
 """
 function quantize_model(
             source::AbstractString;
-            bits::Integer = 4, group::Integer = 64, dest = nothing,
+            bits::Integer = DEFAULT_BITS, group::Integer = 64, dest = nothing,
             cache::AbstractString = hf_cache_dir(), progress = nothing,
             range::Symbol = :search, classes::NamedTuple = (;)
         )

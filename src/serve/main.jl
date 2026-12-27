@@ -4,7 +4,7 @@ const _USAGE = """
 usage: lllm serve [--connect PATH] [--device auto|metal|cpu] [--memory-gb N]
                   [--max-context N] [--models-dir DIR]
        lllm models [--json] [--models-dir DIR] [--max-context N]
-       lllm quantize MODEL [--bits 4|8] [--group N] [--models-dir DIR]
+       lllm quantize MODEL [--bits 4|5|6|8] [--group N] [--models-dir DIR]
                     [--dest DIR]
        lllm --version
 """
@@ -71,7 +71,7 @@ function _parse_args(args)
     json        = false
     connect     = nothing
     model       = nothing
-    bits        = 4
+    bits        = lLLM.DEFAULT_BITS
     group       = 64
     dest        = nothing
     i = 2
@@ -119,8 +119,8 @@ function _parse_args(args)
                 max_context = _positive_int(key, value)
             elseif key == "--bits"
                 bits = _positive_int(key, value)
-                bits in (4, 8) || throw(ArgumentError(
-                    "`--bits` must be 4 or 8, got `$value`"
+                bits in lLLM.QUANT_WIDTHS || throw(ArgumentError(
+                    "`--bits` must be 4, 5, 6 or 8, got `$value`"
                 ))
             elseif key == "--group"
                 group = _positive_int(key, value)
