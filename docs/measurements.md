@@ -389,8 +389,9 @@ difference to the rate.
 So the artifacts that Metal.jl needs at run time (`LLVMDowngrader_jll`,
 `LLVMGPU_jll` and the others) are taken from `share/julia/artifacts` inside
 the app, not from `~/.julia`. `sys.dylib` still contains about 7600 strings
-with `/Users/johannes.blaschke/.julia` (source paths in the image: inferred
-to be debug and method location data, since the empty-depot run worked).
+with the builder's `~/.julia` as an absolute path (source paths in the
+image: inferred to be debug and method location data, since the
+empty-depot run worked).
 Metal.jl needs no external Metal toolchain: it writes AIR itself and the
 operating system links it into a pipeline (read from the Metal.jl source, not
 tested separately); the probe ran on a machine with Xcode tools, and a machine

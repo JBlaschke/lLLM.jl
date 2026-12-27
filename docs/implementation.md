@@ -615,9 +615,9 @@ What to build:
   `lllm-macos-aarch64.tar.gz` with a `.sha256` file, uploaded as a
   workflow artifact, and attached to the GitHub release when the run is
   for a tag. The tag must equal `v` plus the version in `Project.toml`;
-  fail early if not. Follow `sllm-release.yml` of sLLM
-  (`~/EIT-GBI/gbi-agent-harness/.github/workflows/`, read only) for the
-  actions and their versions. lLLM has no remote yet, so the workflows
+  fail early if not. Follow `sllm-release.yml` of sLLM (in the
+  `.github/workflows/` of its repository, read only) for the actions
+  and their versions. lLLM has no remote yet, so the workflows
   cannot be run: check their syntax (`actionlint` if it is installed,
   else parse the YAML), run each `run:` step's commands by hand in the
   worktree where that is possible, and write at the top of each file
