@@ -59,6 +59,10 @@ end
 _cache_array(A::AbstractArray, dims...) = similar(A, Float32, dims...)
 
 function _weight(w, name, dims...)
+    if length(dims) == 2
+        q = _qtensors(w, name, dims)
+        q === nothing || return dequantize(QuantizedMatrix(q))
+    end
     haskey(w, name) || throw(FormatError("tensor $name is missing"))
     x = tensor(w, name, Float32)
     size(x) == dims || throw(FormatError(

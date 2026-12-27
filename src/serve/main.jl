@@ -4,6 +4,8 @@ const _USAGE = """
 usage: lllm serve [--connect PATH] [--device auto|metal|cpu] [--memory-gb N]
                   [--max-context N] [--models-dir DIR]
        lllm models [--json] [--models-dir DIR] [--max-context N]
+       lllm quantize MODEL [--bits 4|8] [--group N] [--models-dir DIR]
+                    [--dest DIR]
        lllm --version
 """
 
@@ -15,11 +17,22 @@ struct _Command
     models_dir::Union{Nothing,String}
     json::Bool
     connect::Union{Nothing,String}
+    model::Union{Nothing,String}        # quantize
+    bits::Int
+    group::Int
+    dest::Union{Nothing,String}
 end
+
+_Command(name, device, memory_gb, max_context, models_dir, json, connect) =
+    _Command(
+        name, device, memory_gb, max_context, models_dir, json, connect,
+        nothing, 4, 64, nothing
+    )
 
 const _SERVE_OPTIONS  = ("--connect", "--device", "--memory-gb",
     "--max-context", "--models-dir")
 const _MODELS_OPTIONS = ("--json", "--models-dir", "--max-context")
+const _QUANTIZE_OPTIONS = ("--bits", "--group", "--models-dir", "--dest")
 
 function _positive_int(key, text)
     n = tryparse(Int, text)
@@ -49,6 +62,7 @@ function _parse_args(args)
     )
     allowed = name == "serve" ? _SERVE_OPTIONS :
         name == "models" ? _MODELS_OPTIONS :
+        name == "quantize" ? _QUANTIZE_OPTIONS :
         throw(ArgumentError("unknown command `$name`"))
     device      = "auto"
     memory_gb   = 8.0
@@ -56,9 +70,21 @@ function _parse_args(args)
     models_dir  = nothing
     json        = false
     connect     = nothing
+    model       = nothing
+    bits        = 4
+    group       = 64
+    dest        = nothing
     i = 2
     while i <= length(args)
         arg = String(args[i])
+        if name == "quantize" && !startswith(arg, "--")
+            model === nothing || throw(ArgumentError(
+                "unexpected argument `$arg`"
+            ))
+            model = arg
+            i += 1
+            continue
+        end
         startswith(arg, "--") || throw(ArgumentError(
             "unexpected argument `$arg`"
         ))
@@ -91,14 +117,30 @@ function _parse_args(args)
                 memory_gb = _positive_float(key, value)
             elseif key == "--max-context"
                 max_context = _positive_int(key, value)
+            elseif key == "--bits"
+                bits = _positive_int(key, value)
+                bits in (4, 8) || throw(ArgumentError(
+                    "`--bits` must be 4 or 8, got `$value`"
+                ))
+            elseif key == "--group"
+                group = _positive_int(key, value)
+                group % 8 == 0 || throw(ArgumentError(
+                    "`--group` must be a multiple of 8, got `$value`"
+                ))
+            elseif key == "--dest"
+                dest = String(value)
             else
                 models_dir = String(value)
             end
         end
         i += 1
     end
+    name == "quantize" && model === nothing && throw(ArgumentError(
+        "`quantize` needs a model"
+    ))
     return _Command(
-        name, device, memory_gb, max_context, models_dir, json, connect
+        name, device, memory_gb, max_context, models_dir, json, connect,
+        model, bits, group, dest
     )
 end
 
@@ -144,16 +186,30 @@ function _list_models(cmd::_Command, output::IO)
     return 0
 end
 
+# Progress on standard error, a line for each 5 per cent.
+function _quantize_progress(io::IO)
+    last = Ref(-1)
+    return function (name, done, total)
+        pct = 5 * (100 * done ÷ total ÷ 5)
+        pct == last[] && return nothing
+        last[] = pct
+        println(io, "lllm quantize: ", pct, " % (", name, ")")
+        return nothing
+    end
+end
+
 """
     main(args; input = stdin, output = stdout, gpu_bytes = nothing,
         loader = nothing, interval = 1.0) -> Int
 
 The `lllm` command (`docs/protocol.md`, section 7): `serve`, `models
-[--json]` and `--version`. Returns the exit code: 0 on success, 2 for a
+[--json]`, `quantize` and `--version`. Returns the exit code: 0 on success, 2 for a
 wrong command line (the message goes to standard error), 1 for any other
 failure. `serve` reads requests from `input` and writes to `output`, which
 nothing else may write to; `app/lllm.jl` makes sure of that. `gpu_bytes`
 and `loader` are those of `serve`; `interval` is that of `serve_connect`.
+`quantize` prints the directory of the result to `output` and its progress
+to standard error.
 """
 function main(
             args; input::IO = stdin, output::IO = stdout,
@@ -174,6 +230,16 @@ function main(
             print(output, _USAGE)
         elseif cmd.name == "models"
             _list_models(cmd, output)
+        elseif cmd.name == "quantize"
+            dir = quantize_model(
+                cmd.model;
+                bits     = cmd.bits,
+                group    = cmd.group,
+                dest     = cmd.dest,
+                cache    = something(cmd.models_dir, hf_cache_dir()),
+                progress = _quantize_progress(stderr)
+            )
+            println(output, dir)
         else
             options = (
                 device      = cmd.device,

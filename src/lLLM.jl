@@ -27,6 +27,7 @@ include("parser.jl")
 include("ops/reference.jl")
 include("cache.jl")
 include("model.jl")
+include("quantize.jl")
 include("generate.jl")
 
 include("serve.jl")
