@@ -69,6 +69,9 @@ Julia and starts in half a second: [`docs/app.md`](docs/app.md).
 
 ## Documentation
 
+The documents below are also a site, with a reference of the library's
+functions: <https://jblaschke.github.io/lLLM.jl>.
+
 | Document | What it is for |
 |---|---|
 | [`docs/guide.md`](docs/guide.md) | Using lLLM: installing, models, the library, the `lllm` command, sLLM, what to expect, what to do when something fails |

@@ -1025,3 +1025,36 @@ app/measure.jl         cold-start timings of a given `lllm`
 - Tests: `app/smoke.jl` (a bundle, no GPU, no model);
   `test/live_serve.jl` and `test/live_serve_connect.jl` take the command
   from `LLLM_BIN` (default `bin/lllm`).
+
+## 19. The documentation site
+
+The documents are the Markdown files of `docs/`, written to be read as
+plain files and on GitHub. The site at
+<https://jblaschke.github.io/lLLM.jl> is made from them and from the
+docstrings by Documenter.
+
+```
+docs/Project.toml   Documenter and lLLM (path ".."): this environment only
+docs/make.jl        julia --project=docs docs/make.jl
+docs/site/index.md  the first page of the site
+docs/site/api.md    the library reference: @autodocs blocks, by source file
+docs/_stage/        made by make.jl: Documenter's source (ignored by git)
+docs/build/         made by make.jl: the site (ignored by git)
+```
+
+- `make.jl` copies the documents named in its lists `USING` and
+  `DEVELOPMENT` to `docs/_stage`, adds the pages of `docs/site`, and runs
+  `makedocs` and `deploydocs`. In a copy, the name of another document,
+  written as code (as `docs/guide.md` is here), becomes a link, except
+  in code blocks. A new document appears on the site when it is added to
+  one of the two lists; `docs/implementation.md` is not a page, its name
+  links to GitHub.
+- Documenter reads Markdown as Julia does: two backticks around a text
+  make it mathematics, not code. The documents do not use them.
+- The build fails when an exported name has a docstring that no block of
+  `docs/site/api.md` includes (`checkdocs = :exports`) or when a link
+  between pages is broken. A new source file with exported names needs
+  its name in a `Pages` list of `api.md`.
+- `.github/workflows/docs.yml` runs it: a push to `main` deploys `dev` to
+  the branch `gh-pages`, a tag `v*` deploys `v<version>` and `stable`, a
+  pull request only builds.

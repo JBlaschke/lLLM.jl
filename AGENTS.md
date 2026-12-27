@@ -6,6 +6,9 @@ between files (conventions, types, function signatures). Code and that
 document change together. `docs/plan.md` is the roadmap and
 `docs/implementation.md` the current work units. `docs/guide.md` and
 `docs/app.md` are for users: keep them true when behaviour changes.
+The site is built from these files by `docs/make.jl`
+(`julia --project=docs docs/make.jl`); it fails when an exported name
+with a docstring is missing from `docs/site/api.md`.
 
 ## Rules
 

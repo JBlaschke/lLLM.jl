@@ -1,0 +1,9 @@
+[deps]
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+lLLM = "2848daf3-9ba7-486a-9746-4ad2420ed42c"
+
+[sources]
+lLLM = {path = ".."}
+
+[compat]
+Documenter = "1"

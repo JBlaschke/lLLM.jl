@@ -17,3 +17,7 @@ __pycache__/
 
 # The compiled lllm (app/build.jl)
 app/build/
+
+# The documentation site (docs/make.jl)
+docs/_stage/
+docs/build/
