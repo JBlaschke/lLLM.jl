@@ -7,8 +7,12 @@ is a library first, and it plugs into sLLM.jl as a third backend next to
 the same OpenAI and Anthropic endpoints.
 
 Status: milestones 0 to 3b are done (section 4), and of milestone 7 the
-compiled `lllm` and the documentation for users; milestone 4 is next
-(decision 3 of section 7 is taken: lLLM quantizes from safetensors). The
+compiled `lllm` and the documentation for users. Milestone 4 is in work
+(decision 3 of section 7 is taken: lLLM quantizes from safetensors): the
+unit `quant` is merged, with `lllm quantize`, the file format, the GPU
+kernels and their tests; open are the speed table on a quiet machine, the
+choice between 5 and 6 bits as the default (5 for now), and the 8B and
+14B models of its "done when". The
 contracts between files are in `docs/architecture.md`, the work units in
 `docs/implementation.md`.
 
