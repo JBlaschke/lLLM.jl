@@ -1327,6 +1327,27 @@ next. Prefill of 2000 tokens is below the 16-bit rate in every run; the
 ratio in run A is 0.85, in run B 0.57 to 0.69 at 5 and 6 bits, and none of
 these is a result.
 
+Found in review: load was only part of it. The lid of the machine was
+closed for these runs and for the ones above. `pmset -g log` shows a cycle
+of about 45 seconds of dark wake and 2 to 5 minutes of sleep, with sleeps
+for "Dark Wake Thermal Emergency" among them (92 sleeps on the two days). A
+run goes on through the wake periods at a lowered rate and stands still in
+the sleeps: one decode step of the 4B took 260 s, and rows of 0.3 to 0.6
+tok/s come from that. In that state `main` and the unit's branch decode the
+16-bit 4B at the same rate (90 steps, three times each, twice: `main` 15.1
+to 17.0 tok/s, the branch 12.0 to 19.1 without the round that slept), so
+the low 16-bit rates are the machine and not a change of the unit. One more
+run of the interleaved `bench/quant.jl` in that state (4B, 3 rounds, best):
+16-bit 12.1 tok/s decode and 520 tok/s prefill, 5 bits 37.0 and 415, 6
+bits 35.5 and 420; allocated 8.13, 3.22 and 3.69 GiB with the context of a
+2000-token prefill. Not results either. Before a speed run, check that the
+lid is open and that the 16-bit 4B decodes near 34 tok/s:
+
+```
+ioreg -r -k AppleClamshellState -d 4 | grep AppleClamshellState
+pmset -g log | grep -a -E "Entering Sleep|DarkWake from" | tail
+```
+
 `bench/quant.jl --only speed` now measures the models interleaved in
 rounds (16-bit, then each width, then again), prints and flushes each line
 with the 1-minute load average and the ratio to the 16-bit rate of the same

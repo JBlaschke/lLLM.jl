@@ -267,8 +267,11 @@ function lLLM.linear(Q::QMat, x::MtlMatrix{Float32})
 end
 
 # Matrices that read the same x (q, k, v and gate, up) share the group sums.
+# The sums are scaled for the width (`group_sums`), so the widths must agree
+# as well as the groups.
 function lLLM.linears(x::MtlMatrix{Float32}, Ws::QMat...)
-    if size(x, 2) == 1 && all(W -> W.group == Ws[1].group, Ws)
+    same = all(W -> W.group == Ws[1].group && W.bits == Ws[1].bits, Ws)
+    if size(x, 2) == 1 && same
         foreach(W -> checkin(W, x), Ws)
         xs = group_sums(Ws[1], x)
         ys = map(W -> qgemv!(alloc(size(W, 2), 1), W, x, xs), Ws)

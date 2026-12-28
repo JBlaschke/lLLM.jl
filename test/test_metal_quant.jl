@@ -63,6 +63,23 @@ end
     end
 end
 
+@testset "matrices that read the same column" begin
+    rng = Xoshiro(8)
+    W   = randn(rng, Float32, 128, 11) .* 0.05f0
+    x   = randn(rng, Float32, 128, 1)
+    xd  = MtlMatrix{Float32, Metal.PrivateStorage}(x)
+    qs  = [lLLM.quantize_matrix(W; bits, group = 64) for bits in (4, 5, 6, 8)]
+    gs  = map(EXT.upload, qs)
+    # the sums of x over a group are shared only between equal widths
+    for set in ((1, 1, 1), (2, 2), (1, 2, 3, 4), (4, 1), (3, 3, 2))
+        ys = lLLM.linears(xd, gs[collect(set)]...)
+        @test length(ys) == length(set)
+        for (y, k) in zip(ys, set)
+            @test maxdiff(y, lLLM.dequantize(qs[k])' * x) < 2e-4
+        end
+    end
+end
+
 # a quantized copy of the tiny model; `group` 32 fits all its matrices
 function quantized_dir(f, bits)
     mktempdir() do dir

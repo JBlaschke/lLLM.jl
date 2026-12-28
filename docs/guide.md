@@ -139,8 +139,10 @@ The copy goes into the cache as `Qwen/Qwen3-4B-q5` (`-q4`, `-q6`, `-q8`
 for the other widths) and is used like any model: by that name in
 `lllm serve`, `lllm models` and `load_model`. `--group N` (default 64)
 sets how many weights share one scale and offset; `group * bits` must be
-a multiple of 32. The 4B takes about 35 seconds and about 2.5 GB of
-memory at 5 bits. The quantized kernels are for the GPU; the CPU
+a multiple of 32. At 5 bits the 4B takes about 35 seconds and about
+2.5 GB of memory of its own; the 16-bit file is read through a mapping,
+so a process monitor shows up to 10 GB, most of it pages of that file
+that the system can drop. The quantized kernels are for the GPU; the CPU
 reads these files too (it is the reference in the tests).
 
 Which width: 5 bits is the default and a fair trade, 6 bits is closer to

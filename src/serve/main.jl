@@ -26,7 +26,7 @@ end
 _Command(name, device, memory_gb, max_context, models_dir, json, connect) =
     _Command(
         name, device, memory_gb, max_context, models_dir, json, connect,
-        nothing, 4, 64, nothing
+        nothing, DEFAULT_BITS, 64, nothing
     )
 
 const _SERVE_OPTIONS  = ("--connect", "--device", "--memory-gb",
@@ -124,9 +124,6 @@ function _parse_args(args)
                 ))
             elseif key == "--group"
                 group = _positive_int(key, value)
-                group % 8 == 0 || throw(ArgumentError(
-                    "`--group` must be a multiple of 8, got `$value`"
-                ))
             elseif key == "--dest"
                 dest = String(value)
             else
@@ -137,6 +134,11 @@ function _parse_args(args)
     end
     name == "quantize" && model === nothing && throw(ArgumentError(
         "`quantize` needs a model"
+    ))
+    # the codes of a group fill whole 32-bit words (architecture, section 20)
+    group * bits % 32 == 0 || throw(ArgumentError(
+        "`--group` times `--bits` must be a multiple of 32, " *
+        "got $group and $bits"
     ))
     return _Command(
         name, device, memory_gb, max_context, models_dir, json, connect,

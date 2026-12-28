@@ -406,8 +406,10 @@ function _class(name)
     return :other
 end
 
-_support_files = ["config.json", "generation_config.json", "tokenizer.json",
-    "tokenizer_config.json"]
+const _SUPPORT_FILES = (
+    "config.json", "generation_config.json", "tokenizer.json",
+    "tokenizer_config.json"
+)
 
 """
     quantize_model(source; bits = 5, group = 64, dest = nothing,
@@ -500,8 +502,9 @@ function quantize_model(
     ))
     part = joinpath(out, "model.safetensors.incomplete")
     _write_quantized(part, w, plan, group, metadata, range, progress)
-    for f in _support_files
-        isfile(joinpath(dir, f)) && cp(joinpath(dir, f), joinpath(out, f); force = true)
+    for f in _SUPPORT_FILES
+        isfile(joinpath(dir, f)) &&
+            cp(joinpath(dir, f), joinpath(out, f); force = true)
     end
     mv(part, joinpath(out, "model.safetensors"); force = true)
     if refs !== nothing

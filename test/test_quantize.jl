@@ -513,11 +513,17 @@ end
                 ["quantize"], ["quantize", "a", "b"],
                 ["quantize", "a", "--bits", "7"],
                 ["quantize", "a", "--group", "12"],
+                ["quantize", "a", "--group", "40"],
+                ["quantize", "a", "--bits", "6", "--group", "8"],
                 ["quantize", "a", "--json"], ["quantize", "a", "--bits"]
             )
             @test lLLM.main(args; output = out) == 2
         end
         @test lLLM.main(["quantize", "no/such"]; output = out) == 1
+        @test lLLM.main(
+            ["quantize", "no/such", "--bits", "8", "--group", "4"];
+            output = out
+        ) == 1
         @test lLLM.main(["quantize", TINY, "--group", "32"]; output = out) == 1
     end
 end

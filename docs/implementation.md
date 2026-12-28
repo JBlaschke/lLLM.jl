@@ -878,3 +878,18 @@ machine was too loaded to take it) and so the speed targets are
 unverified; the kernel settings `Q_TUNE` are not tuned; `Float32` against
 `Float16` expansion in prefill is not measured; no live test covers a
 quantized model through `lllm serve` (the turn was run by hand).
+
+Review. Changed: `linears` on the GPU shared the group sums of the first
+matrix with the others whenever the groups agreed, which is wrong for
+matrices of different widths (reachable only through `classes`); it now
+needs equal widths too, and a test covers it. `lllm quantize` asked for
+a `--group` that is a multiple of 8: it refused `--bits 8 --group 4`,
+which is valid, and passed `--bits 5 --group 8`, which is not, on to the
+library; it now checks that group times bits is a multiple of 32. The
+command's default width is `DEFAULT_BITS`.
+`test/live_serve_quant.jl` is new, so a quantized model through
+`lllm serve` is covered. The low speeds were found to be the closed lid
+(`docs/measurements.md`, section 10), not load alone and not the unit.
+Still open: the speed table and the choice between 5 and 6 bits as the
+default, `Q_TUNE`, the bundle with the quantized kernels, and the 8B and
+14B models.

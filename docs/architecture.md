@@ -1157,7 +1157,9 @@ the GPU `QuantizedMatrix`.
   computes `c` outputs, a threadgroup holds `s` simdgroups (`Q_TUNE`,
   for each width). The offset term needs the sum of `x` over each group,
   computed once by `group_sums` (and shared by q, k, v and by gate, up,
-  through `linears`), and is added once for each unit.
+  through `linears`, when their group and width agree: the sums are
+  divided by the units in a group, which depends on the width), and is
+  added once for each unit.
 - Several columns (prefill): `expand_kernel!` writes the matrix as
   `Float16` into one scratch array, kept between calls and as large as
   the largest matrix used (`scratch_bytes()`, `release_scratch!()`), and
@@ -1174,4 +1176,8 @@ the GPU `QuantizedMatrix`.
 
 **Tests.** `test/test_quantize.jl` (offline: packing for all widths,
 errors, a made-up model, the command), `test/test_metal_quant.jl` (GPU
-against CPU at all widths, one token and a chunk).
+against CPU at all widths, one token and a chunk; matrices of different
+widths on one column), `test/live_serve_quant.jl` (`LLLM_LIVE=1`:
+Qwen3-0.6B quantized into a temporary cache and served by `bin/lllm serve
+--models-dir`; greedy text against the CPU, GPU memory below the 16-bit
+weights, a tool call and its continuation).
