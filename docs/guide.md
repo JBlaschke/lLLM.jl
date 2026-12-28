@@ -123,9 +123,58 @@ check.
 | `Qwen/Qwen3-1.7B` | | Should work; not run. |
 | `Qwen/Qwen3-8B` | about 16 GB | Not run. With its caches it needs more than half the memory of a 36 GB machine. |
 
-The weights are used as published, at 16 bits. Quantized weights, which
-would make the larger models fit and run faster, are the next milestone
-(`docs/plan.md`).
+The weights are used as published, at 16 bits, unless you quantize them
+(next section).
+
+### Quantized models
+
+`lllm quantize` makes a smaller copy of a model, with each weight stored
+in 4, 5, 6 or 8 bits instead of 16:
+
+```
+lllm quantize Qwen/Qwen3-4B --bits 5
+```
+
+The copy goes into the cache as `Qwen/Qwen3-4B-q5` (`-q4`, `-q6`, `-q8`
+for the other widths) and is used like any model: by that name in
+`lllm serve`, `lllm models` and `load_model`. `--group N` (default 64)
+sets how many weights share one scale and offset; `group * bits` must be
+a multiple of 32. At 5 bits the 4B takes about 35 seconds and about
+2.5 GB of memory of its own; the 16-bit file is read through a mapping,
+so a process monitor shows up to 10 GB, most of it pages of that file
+that the system can drop. The quantized kernels are for the GPU; the CPU
+reads these files too (it is the reference in the tests).
+
+Which width: 5 bits is the default and a fair trade, 6 bits is closer to
+the original, 8 bits is nearly the same as 16 and 4 bits loses a lot, most
+of all in small models. Measured on 2048 positions of English text (the
+0.6B on 2295 positions); "same top" is how often the quantized model
+picks the same next token as the 16-bit one, KL is the divergence of its
+distribution from the 16-bit one (details in `docs/measurements.md`,
+section 10):
+
+| Model | Bits | Same top | Mean KL | File |
+|---|---|---|---|---|
+| 0.6B | 16 | 100 % | 0 | 1.40 GiB |
+| 0.6B | 4 | 70.3 % | 0.348 | 0.31 GiB |
+| 0.6B | 5 | 85.4 % | 0.086 | 0.38 GiB |
+| 0.6B | 6 | 92.4 % | 0.032 | 0.45 GiB |
+| 0.6B | 8 | 98.3 % | 0.0018 | 0.59 GiB |
+| 4B | 16 | 100 % | 0 | 7.49 GiB |
+| 4B | 4 | 85.3 % | 0.123 | 2.11 GiB |
+| 4B | 5 | 92.9 % | 0.030 | 2.58 GiB |
+| 4B | 6 | 96.4 % | 0.0081 | 3.04 GiB |
+| 4B | 8 | 99.2 % | 0.00055 | 3.98 GiB |
+
+(The 4B rows at 4 and 8 bits were measured before the file layout was
+last changed.) The small model suffers most; at 4 bits the 0.6B is of
+little use.
+
+Speed: the multiplication kernel alone, on one large matrix, reads the
+packed weights at 336 to 360 GB/s at every width (measured on a loaded
+machine). Whole-model rates have not yet been taken on a quiet machine;
+`docs/measurements.md` section 10 lists what exists and why it is not a
+result.
 
 ## 4. From Julia
 
@@ -263,6 +312,7 @@ stays allocated is the weights and the caches.
 lllm serve [--connect PATH] [--device auto|metal|cpu] [--memory-gb N]
            [--max-context N] [--models-dir DIR]
 lllm models [--json] [--models-dir DIR] [--max-context N]
+lllm quantize MODEL [--bits 4|5|6|8] [--group N] [--models-dir DIR]
 lllm --version
 ```
 

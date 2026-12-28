@@ -54,6 +54,7 @@ const _ST_TYPES = Dict{Symbol, DataType}(
     :I16  => Int16,
     :I8   => Int8,
     :U8   => UInt8,
+    :U32  => UInt32,
     :BOOL => UInt8,
 )
 
@@ -63,6 +64,7 @@ const _ST_WRITE_NAMES = Dict{DataType, String}(
     Int32   => "I32",
     Int64   => "I64",
     UInt8   => "U8",
+    UInt32  => "U32",
 )
 
 function _tensor_info(path, name, entry, data_length, base)
@@ -225,11 +227,48 @@ function tensor(st::SafeTensors, name::AbstractString, T::Type)
     throw(ArgumentError("tensor: only Float32 is supported, not $T"))
 end
 
+# The header of a file: the 8-byte length and the JSON, padded with spaces
+# so that the data starts at a multiple of 8. `specs` holds `(name, dtype,
+# dims, nbytes)` in file order, `dims` as of the Julia array (reversed in the
+# file); the tensors follow each other without gaps.
+function _header_bytes(metadata, specs)
+    header = IOBuffer()
+    write(header, '{')
+    comma  = false
+    if !isempty(metadata)
+        pairs_ = sort!(collect(metadata); by = first)
+        body   = join(
+            (JSON.json(String(k)) * ":" * JSON.json(String(v)) for (k, v) in pairs_),
+            ","
+        )
+        print(header, "\"__metadata__\":{", body, "}")
+        comma = true
+    end
+    position = 0
+    for (name, dtype, dims, nbytes) in specs
+        comma && write(header, ',')
+        comma  = true
+        shape  = join(reverse(dims), ",")
+        print(
+            header,
+            JSON.json(String(name)), ":{\"dtype\":\"", dtype,
+            "\",\"shape\":[", shape,
+            "],\"data_offsets\":[", position, ",", position + nbytes, "]}"
+        )
+        position += nbytes
+    end
+    write(header, '}')
+    while (header.size % 8) != 0
+        write(header, ' ')
+    end
+    return take!(header)
+end
+
 """
     write_safetensors(path, tensors; metadata = Dict{String, String}())
 
-Write arrays of `Float32`, `Float16`, `Int32`, `Int64` or `UInt8` to a
-safetensors file. `tensors` is a vector of `name => array` pairs (order
+Write arrays of `Float32`, `Float16`, `Int32`, `Int64`, `UInt8` or `UInt32`
+to a safetensors file. `tensors` is a vector of `name => array` pairs (order
 kept) or a dictionary (written in sorted order). An array of size
 `(dn, ..., d1)` is written with shape `[d1, ..., dn]`, so that reading
 gives back the same array.
@@ -249,44 +288,20 @@ function write_safetensors(
         if !(array isa AbstractArray) || !haskey(_ST_WRITE_NAMES, eltype(array))
             throw(ArgumentError(
                 "tensor \"$name\": cannot write $(typeof(array)); " *
-                "use arrays of Float32, Float16, Int32, Int64 or UInt8"
+                "use arrays of Float32, Float16, Int32, Int64, UInt8 or UInt32"
             ))
         end
     end
-    header = IOBuffer()
-    write(header, '{')
-    comma  = false
-    if !isempty(metadata)
-        pairs_ = sort!(collect(metadata); by = first)
-        body   = join(
-            (JSON.json(String(k)) * ":" * JSON.json(String(v)) for (k, v) in pairs_),
-            ","
-        )
-        print(header, "\"__metadata__\":{", body, "}")
-        comma = true
-    end
-    position = 0
-    for (name, array) in entries
-        nbytes = length(array) * sizeof(eltype(array))
-        comma && write(header, ',')
-        comma  = true
-        shape  = join(reverse(size(array)), ",")
-        print(
-            header,
-            JSON.json(String(name)), ":{\"dtype\":\"",
-            _ST_WRITE_NAMES[eltype(array)], "\",\"shape\":[", shape,
-            "],\"data_offsets\":[", position, ",", position + nbytes, "]}"
-        )
-        position += nbytes
-    end
-    write(header, '}')
-    while (header.size % 8) != 0
-        write(header, ' ')
-    end
+    specs = [
+        (name, _ST_WRITE_NAMES[eltype(array)], size(array),
+            length(array) * sizeof(eltype(array)))
+        for (name, array) in entries
+    ]
+    header = _header_bytes(metadata, specs)
     tmp = path * ".tmp"
     open(tmp, "w") do io
-        write(io, htol(UInt64(header.size)))
-        write(io, take!(header))
+        write(io, htol(UInt64(length(header))))
+        write(io, header)
         for (_, array) in entries
             write(io, array isa Array ? array : collect(array))
         end

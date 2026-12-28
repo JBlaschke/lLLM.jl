@@ -170,6 +170,21 @@ function cpu_part()
     stop!(c)
     note("serve on a model directory: text, status, cancel, release, shutdown")
 
+    # a quantized model, made by the command and read by the CPU
+    qdir = joinpath(SCRATCH, "tiny-q5")
+    code = lLLM.main(
+        ["quantize", dir, "--group", "32", "--dest", qdir];
+        output = IOBuffer()
+    )
+    code == 0 || error("precompile: lllm quantize failed")
+    c = start_serve("--device", "cpu", "--models-dir", empty)
+    ready(c)
+    ask(c, generate(
+        "q1", qdir, [user("Hello")]; thinking = false, max_tokens = 8
+    ))
+    stop!(c)
+    note("quantize, and serve on the quantized model")
+
     model  = Scripted(dir)
     loader = (native, device) -> (model, tokenizer)
     c = start_serve("--device", "cpu"; loader)
@@ -266,6 +281,23 @@ function gpu_part()
         ))
         ask(c, Dict("id" => "st", "op" => "status"))
         stop!(c)
+        for bits in (4, 5, 6, 8)
+            qdir = quantize_model(
+                dir; bits, group = 64, dest = joinpath(SCRATCH, "q$bits-$heads")
+            )
+            c = start_serve(
+                "--device", "metal", "--models-dir", SCRATCH;
+                gpu_bytes = () -> Int(Metal.device().currentAllocatedSize)
+            )
+            ready(c)
+            ask(c, generate(
+                "qs", qdir, [user("Hello")]; thinking = false, max_tokens = 6
+            ))
+            ask(c, generate(
+                "ql", qdir, [user(long)]; thinking = false, max_tokens = 6
+            ))
+            stop!(c)
+        end
         note(
             "GPU, $heads heads over $kv: prompts of " *
             "$(lines[1]["prompt_tokens"]) tokens and a short one, decode"

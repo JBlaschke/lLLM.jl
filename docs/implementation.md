@@ -671,7 +671,7 @@ Acceptance:
 
 ## Wave 7 (milestone 4: quantized weights)
 
-### Unit `quant`: 4-bit and 8-bit weights, quantized by lLLM
+### Unit `quant`: 4, 5, 6 and 8-bit weights, quantized by lLLM
 
 Decision 3 of the plan is taken: lLLM quantizes a model from its
 safetensors files and stores the result as a model of its own; reading
@@ -696,24 +696,40 @@ quantized unchanged: `src/safetensors.jl` (new element types),
 about `src/lLLM.jl` is lifted for one line, the `include` of
 `quantize.jl`. No new dependency.
 
-The scheme (as probed; `group` and `bits` are parameters):
+The first version of this unit had 4 and 8 bits only; the 4-bit models
+changed the most likely token at 14.75 per cent of the positions on the
+4B, so the unit was widened to 5 and 6 bits (`docs/measurements.md`,
+section 10). The scheme (`group` and `bits` are parameters):
 
 - A weight matrix, stored `(in, out)`, is quantized for each output in
   groups of `group` consecutive inputs (default 64). A group has a scale
   and an offset, stored as `Float16`, and each weight a code of `bits`
-  bits (4 or 8): `w = scale * code + offset`. That is 4.5 or 8.5 bits a
-  weight.
+  bits (4, 5, 6 or 8): `w = scale * code + offset`. That is 4.5, 5.5,
+  6.5 or 8.5 bits a weight, with no padding.
+- The codes of one output are one continuous stream of bits: the first
+  code in the lowest bits of the first 32-bit word, code `k` (0-based) at
+  stream bits `bits * k` to `bits * k + bits - 1`, a code that crosses a
+  word boundary continuing in the lowest bits of the next word. This is
+  how MLX packs its affine mode (groups along the inputs, a scale and a
+  bias in the type of the weights), so that milestone 8 can map MLX
+  arrays onto ours without repacking. MLX's scales may be negative; ours
+  need not be, but nothing may assume a positive scale.
 - Every two-dimensional weight is quantized, the embedding (and the
   head, when it is not tied) included. The norm weights stay as they
-  are. `bits` may differ between tensors of one file, so that a later
-  change can keep, say, the embedding at 8 bits.
-- `in` must be a multiple of `group`, and `group` of 8; otherwise
-  `ArgumentError`. The test models (hidden size 64) need a smaller group
-  than 64 for some matrices; choose it by the keyword.
+  are. `bits` may differ between tensors of one file (the keyword
+  `classes`); mixes are not the default.
+- The default width is one constant (5 at first). `group * bits` must be
+  a multiple of 32, so that the codes of a group fill whole words: any
+  multiple of 32 for 5 bits, of 16 for 6, of 8 for 4, of 4 for 8;
+  otherwise `ArgumentError`. `in` must be a multiple of `group`. Made-up
+  models need a group that fits their sizes.
 - How a group's scale and offset are chosen is yours: the smallest and
   largest weight (the probe), or a narrower range that lowers the
   squared error. Measure both (below) and keep the better one. The file
   format must not depend on the choice.
+- Scale and offset as 8 bits relative to the matrix were considered and
+  not taken: at group 64 they save a quarter of a bit and would leave
+  MLX's layout (section 10 keeps the rows as a finding).
 
 What to build:
 
@@ -728,18 +744,18 @@ What to build:
   section 20 exactly: the next milestone that touches it (8) maps MLX
   files onto the same arrays. A file of a newer version of the format,
   or with tensors missing, raises `FormatError`.
-- `quantize_model(source; bits = 4, group = 64, dest = nothing, cache =
+- `quantize_model(source; bits = 5, group = 64, dest = nothing, cache =
   hf_cache_dir(), progress = nothing) -> String`, exported, with a
   docstring. `source` is what `model_dir` accepts. Without `dest` the
   result goes into the same cache, in its layout, as the model
-  `<org>/<name>-q4` or `-q8`, with the source's commit as the snapshot
+  `<org>/<name>-q<bits>`, with the source's commit as the snapshot
   name; with a source that is a plain directory `dest` is required. It
   works tensor by tensor on the mapped source, so that a 30 GB model can
   be quantized on this machine; the weights file is written under
   another name and renamed when complete, and `refs/main` is written
   last, as `download_model` does. A model that is already quantized
   raises `ArgumentError`.
-- `lllm quantize <model> [--bits 4|8] [--models-dir DIR]`: progress on
+- `lllm quantize <model> [--bits 4|5|6|8] [--group N] [--models-dir DIR]`: progress on
   standard error, the directory of the result on standard output.
   `lllm models` and `lllm serve` need no change if `list_models` finds
   the result; check that they do.
@@ -748,7 +764,13 @@ What to build:
   `Float32`. That is the reference: the reference operations do not
   change, and the GPU is tested against it.
 - The GPU. `load_model(dir; device = :metal)` keeps the weights packed.
-  `linear` of one column is the kernel of the probe, adapted (the sums
+  `linear` of one column is the kernel of the probe, adapted. The unit
+  of work is what packs evenly, `lcm(bits, 32)` bits: 1 word of 8 codes
+  (4 bits), 5 words of 32 codes (5), 3 words of 16 (6), 1 word of 4 (8);
+  inside a unit every code has a constant position, so a code that
+  crosses two words is two shifts and an `or` with constants. How many
+  units a lane takes, outputs a simdgroup and simdgroups a threadgroup
+  is measured for each width (the sums
   of `x` over the groups are computed once for the matrices that
   multiply the same `x`: `q`, `k`, `v`; `gate`, `up`). `embed` expands
   the columns it needs. For several columns (prefill) there is no
@@ -756,14 +778,13 @@ What to build:
   expand a matrix to `Float16` into a scratch array that is reused, and
   to use the library product on it; measure it, and do better if it
   costs more than the acceptance allows. The scratch memory is freed or
-  kept on purpose, and counted (section 13: temporaries). An 8-bit
-  kernel as well; it may be slower per weight than the 4-bit one, say
-  by how much.
+  kept on purpose, and counted (section 13: temporaries). The
+  kernel exists for all four widths; the rate of each is stated.
 - `app/precompile_app.jl` runs a made-up quantized model too, so that
   the new kernels are in the image of the compiled `lllm`. You need not
   build the bundle; the reviewer does.
 - `bench/quant.jl <model> [bits ...]`: quality and speed of a model and
-  its quantized forms, in the tables of the acceptance below.
+  its quantized forms, and `bench/quant_kernel.jl` for the kernel alone, in the tables of the acceptance below.
 - Documents: section 20 of the architecture (the type or types, the file
   layout, the functions, the kernels); the guide (how to quantize, what
   it costs and gains, which form to choose, with your numbers);
@@ -786,7 +807,8 @@ work, and again at the end.
 Acceptance:
 
 - offline (`test/test_quantize.jl`, no GPU): the packing and unpacking
-  of codes for both widths and several group sizes; the error of every
+  of codes for all four widths and several group sizes, codes that
+  cross words and the last code of a column included; the error of every
   weight within half a scale step plus the rounding of scale and offset
   to `Float16` (for the smallest-and-largest choice; the bound you can
   state for the other); a constant group, a group with one outlier, a
@@ -797,35 +819,45 @@ Acceptance:
 - on the GPU (`LLLM_METAL=1`, made-up models): the logits of a quantized
   model equal the CPU's on the same directory within the tolerance that
   `test_metal_model.jl` uses for 16-bit weights, for one token and for a
-  chunk, at 4 and 8 bits; no temporaries are left behind (the test of
+  chunk, at 4, 5, 6 and 8 bits; no temporaries are left behind (the test of
   `test_metal_model.jl`, for a quantized model);
-- quality, on Qwen3-0.6B and Qwen3-4B, at 4 and 8 bits, against the
-  16-bit model, on the prompts of the recorded fixtures of the 0.6B and
-  at least 1000 positions of ordinary text in all: the share of
-  positions with the same most likely token, the mean and the largest
-  Kullback-Leibler divergence of the next-token distribution, and for
-  the 0.6B the largest difference of the logits from the recorded
-  `transformers` values. One table, both ways of choosing the range.
-  There is no number to reach; if 4 bits give another most likely token
-  at more than one position in ten on the 4B, stop and report before the
-  speed work;
+- quality, on Qwen3-0.6B and Qwen3-4B, at 4, 5, 6 and 8 bits, from real
+  quantized directories, against the 16-bit model, on the prompts of the
+  recorded fixtures of the 0.6B and at least 1000 positions of ordinary
+  text in all: the share of positions with the same most likely token,
+  the mean and the largest Kullback-Leibler divergence of the
+  next-token distribution, the file size, and for the 0.6B the largest
+  difference of the logits from the recorded `transformers` values. The
+  simulated rows of section 10 are checked against the real 5 and 6 bit
+  models of the 0.6B;
+- chunk tolerance: a chunk is compared with a CPU model whose expanded
+  weights are rounded to `Float16`; section 20 says that prefill uses the
+  expanded weights rounded to `Float16` and decode the unrounded ones,
+  with the measured difference on the 0.6B (or, if expanding to
+  `Float32` costs no speed, that is used and the remark dropped);
 - in use: through `lllm serve` with the quantized 0.6B and the quantized
-  4B at 4 bits (`--models-dir` in the scratch directory), the tool-call
+  4B at 5 bits (`--models-dir` in the scratch directory), the tool-call
   turn of `test/live_serve.jl` (or your own, like it): say what came
   back, also when it is not a tool call;
-- speed, `bench/quant.jl`, quiet machine, `uptime` beside every number,
-  16-bit and quantized measured in the same minutes: decode of the 4B
-  at 4 bits at 60 tok/s or better with a short context (16-bit: 34 to
-  36), and the rate after 6000 tokens; prefill of 2000 tokens on the 4B
-  at 4 bits at 80 per cent or more of the 16-bit rate; the 0.6B at 4
-  bits not under 120 tok/s (16-bit: 135; it is bound by the number of
-  launches); the 8-bit numbers beside them. If a target is not reached,
-  say what limits it, with numbers;
-- memory: the allocated GPU size after loading the 4B at 4 bits within
+- speed, `bench/quant.jl`, `uptime` beside every number, 16-bit and
+  quantized measured in the same minutes, each at least 3 times (best
+  and spread; say when the machine was not quiet). One table for the 4B
+  with rows 16-bit, 4, 5, 6 and 8 bits: decode with a short context,
+  decode after 6000 tokens, prefill of 2000 tokens, file size, allocated
+  GPU size after loading. Targets: the 4B at 5 bits decodes at 55 tok/s
+  or better with a short context (16-bit: 34 to 36), at 6 bits at 50 or
+  better; prefill of 2000 tokens at 5 bits at 80 per cent or more of the
+  16-bit rate; the 0.6B at 5 bits not under 120 tok/s (16-bit: 135).
+  The rate of the kernel alone on one large matrix for each width, in
+  weights and in packed GB a second (`bench/quant_kernel.jl`). If a
+  target is not reached, say what limits it, with numbers;
+- memory: the allocated GPU size after loading the 4B at 5 bits within
   100 MB of the size of its weights file, and what a prefill adds (the
   scratch array) stated;
 - time and peak memory (`/usr/bin/time -l`) of `lllm quantize` on the
-  4B, and the size of the result;
+  4B at 5 bits, and the size of the result;
+- `app/precompile_app.jl` run once by hand as far as it runs without a
+  build, its widths including the default;
 - the offline suite passes (13101 pass and 3 broken before this unit,
   on Julia 1.13), in well under a minute; `test_metal` and `live_metal`
   still pass with unchanged numbers for 16-bit weights; `live_serve`
@@ -834,3 +866,30 @@ Acceptance:
 Not part of the unit: the 8B and 14B models (the milestone's own
 numbers). They need downloads; the reviewer measures them after the
 merge.
+
+State (end of the work). Met: the format, the CPU side, the kernels at
+4, 5, 6 and 8 bits, quality tables on real directories (they match the
+simulation), `lllm quantize` time and memory, memory after loading within
+100 MB of the file, the tool-call turn through `lllm serve` on the 0.6B
+and 4B at 5 bits (by hand), the documents, the offline suite, `test_metal`,
+`live_metal`, `live_serve`, the docs build. Open: the speed table
+(`bench/quant.jl` is ready, interleaved rounds with spread and load; the
+machine was too loaded to take it) and so the speed targets are
+unverified; the kernel settings `Q_TUNE` are not tuned; `Float32` against
+`Float16` expansion in prefill is not measured; no live test covers a
+quantized model through `lllm serve` (the turn was run by hand).
+
+Review. Changed: `linears` on the GPU shared the group sums of the first
+matrix with the others whenever the groups agreed, which is wrong for
+matrices of different widths (reachable only through `classes`); it now
+needs equal widths too, and a test covers it. `lllm quantize` asked for
+a `--group` that is a multiple of 8: it refused `--bits 8 --group 4`,
+which is valid, and passed `--bits 5 --group 8`, which is not, on to the
+library; it now checks that group times bits is a multiple of 32. The
+command's default width is `DEFAULT_BITS`.
+`test/live_serve_quant.jl` is new, so a quantized model through
+`lllm serve` is covered. The low speeds were found to be the closed lid
+(`docs/measurements.md`, section 10), not load alone and not the unit.
+Still open: the speed table and the choice between 5 and 6 bits as the
+default, `Q_TUNE`, the bundle with the quantized kernels, and the 8B and
+14B models.

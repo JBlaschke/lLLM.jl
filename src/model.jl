@@ -59,6 +59,10 @@ end
 _cache_array(A::AbstractArray, dims...) = similar(A, Float32, dims...)
 
 function _weight(w, name, dims...)
+    if length(dims) == 2
+        q = _qtensors(w, name, dims)
+        q === nothing || return dequantize(QuantizedMatrix(q))
+    end
     haskey(w, name) || throw(FormatError("tensor $name is missing"))
     x = tensor(w, name, Float32)
     size(x) == dims || throw(FormatError(
@@ -171,9 +175,7 @@ function forward!(
     trace === nothing || trace("embed", x)
     for (i, L) in enumerate(model.layers)
         a  = rmsnorm(x, L.attn_norm, eps)
-        qp = linear(L.q, a)
-        kp = linear(L.k, a)
-        vp = linear(L.v, a)
+        qp, kp, vp = linears(a, L.q, L.k, L.v)
         _free!(a)
         q0 = reshape(qp, hd, :, T)
         k0 = reshape(kp, hd, :, T)
@@ -195,8 +197,7 @@ function forward!(
         keep || _free!(x)
         _free!(o)
         m  = rmsnorm(y, L.mlp_norm, eps)
-        g  = linear(L.gate, m)
-        u  = linear(L.up, m)
+        g, u = linears(m, L.gate, L.up)
         _free!(m)
         s  = swiglu(g, u)
         _free!(g, u)

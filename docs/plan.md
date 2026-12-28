@@ -7,10 +7,13 @@ is a library first, and it plugs into sLLM.jl as a third backend next to
 the same OpenAI and Anthropic endpoints.
 
 Status: milestones 0 to 3b are done (section 4), and of milestone 7 the
-compiled `lllm` and the documentation for users; milestone 4 is next
-(decision 3 of section 7 is taken: lLLM quantizes from safetensors). The
-contracts between files are in `docs/architecture.md`, the work units in
-`docs/implementation.md`.
+compiled `lllm` and the documentation for users. Milestone 4 is in work
+(decision 3 of section 7 is taken: lLLM quantizes from safetensors): the
+unit `quant` is merged, with `lllm quantize`, the file format, the GPU
+kernels and their tests; open are the speed table on a quiet machine, the
+choice between 5 and 6 bits as the default (5 for now), and the 8B and
+14B models of its "done when". The contracts between files are in
+`docs/architecture.md`, the work units in `docs/implementation.md`.
 
 ## 1. Is Julia possible? Yes
 
@@ -144,7 +147,7 @@ lLLM.jl/
         serve.jl, serve/    the server behind `lllm serve` (milestone 3b)
         constrain.jl        JSON schema -> token masks (milestone 5)
         engine.jl           one GPU task, queue, batching (milestone 6)
-        quantize.jl         4-bit and 8-bit weights (milestone 4)
+        quantize.jl         4, 5, 6 and 8-bit weights (milestone 4)
     ext/
         lLLMMetalExt.jl     the operations on MtlArray: library products
                             and Julia kernels (fused norm, rotary
@@ -317,12 +320,14 @@ path and depot, which `bin/lllm` now drops. Open: `lllm serve` frees
 nothing on SIGTERM and prints Julia's backtrace; a turn that sLLM
 interrupts loses tool calls the client may have seen.
 
-**4. Quantized weights.** 4-bit and 8-bit, quantized by lLLM from the
+**4. Quantized weights.** 4, 5, 6 and 8 bits, quantized by lLLM from the
 safetensors files and stored as a model of its own (decision 3; unit
 `quant` of `docs/implementation.md`). The scheme is the one of the
 milestone 0 probe: for each output, groups of 64 inputs, each with a
-scale and an offset, 4.5 or 8.5 bits a weight. *Done when* an 8B model
-at 4 bits decodes at 40 tok/s or better and a 14B model fits.
+scale and an offset, 4.5, 5.5, 6.5 or 8.5 bits a weight (5 bits is the
+default: at 4 bits the 4B changes the most likely token at 1 position in
+7, `docs/measurements.md` section 10). *Done when* an 8B model
+at 5 bits decodes at 40 tok/s or better and a 14B model fits.
 
 **5. Constrained output.** JSON schema to token masks; `tool_choice` and
 `response_schema` enforced; tool-call arguments always valid JSON.

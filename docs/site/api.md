@@ -54,6 +54,14 @@ Private = false
 Pages   = ["serve.jl", "serve/server.jl", "serve/main.jl", "serve/wire.jl"]
 ```
 
+## Quantized weights
+
+```@autodocs
+Modules = [lLLM]
+Private = false
+Pages   = ["quantize.jl"]
+```
+
 ## Weights files
 
 ```@autodocs

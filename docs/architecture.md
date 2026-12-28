@@ -90,7 +90,7 @@ end
 
 struct TensorInfo
     name::String
-    dtype::Symbol          # :F64 :F32 :F16 :BF16 :I64 :I32 :I16 :I8 :U8 :BOOL
+    dtype::Symbol          # :F64 :F32 :F16 :BF16 :I64 :I32 :I16 :I8 :U8 :U32 :BOOL
     shape::Vector{Int}     # as in the file (row-major)
     offset::Int            # first byte, from the start of the file
     nbytes::Int
@@ -747,7 +747,8 @@ generate(ctx, tokenizer, prompt_tokens;
 ## 15. `ext/lLLMMetalExt/`
 
 Loads with `using Metal, lLLM` (Metal.jl 1.13 or later; the extension is
-`ext/lLLMMetalExt/`, files `kernels.jl`, `ops.jl`, `load.jl`).
+`ext/lLLMMetalExt/`, files `kernels.jl`, `ops.jl`, `load.jl`, `quant.jl`;
+quantized weights are section 20).
 
 ```julia
 load_model(dir; device = :metal) -> Model      # arrays are MtlArrays
@@ -886,6 +887,9 @@ The process side of `docs/protocol.md`; read that for the wire format.
 Files: `serve/wire.jl` (error kinds, output lines, request validation),
 `serve/server.jl` (the server), `serve/main.jl` (command line).
 `app/lllm.jl` and `bin/lllm` start it.
+`lllm quantize MODEL [--bits 4|5|6|8] [--group N] [--models-dir DIR]`
+(`serve/main.jl`) calls `quantize_model` (section 20): progress on standard
+error, the directory of the result on standard output.
 
 ```julia
 serve(input::IO, output::IO; device = "auto", memory_gb = 8.0,
@@ -1058,3 +1062,122 @@ docs/build/         made by make.jl: the site (ignored by git)
 - `.github/workflows/docs.yml` runs it: a push to `main` deploys `dev` to
   the branch `gh-pages`, a tag `v*` deploys `v<version>` and `stable`, a
   pull request only builds.
+
+## 20. `quantize.jl`: quantized weights (milestone 4)
+
+```julia
+quantize_model(source; bits = 5, group = 64, dest = nothing,
+    cache = hf_cache_dir(), progress = nothing, range = :search,
+    classes = (;)) -> String            # the directory of the result
+QuantizedMatrix(codes, params, in, bits, group)
+```
+
+`lllm quantize MODEL [--bits 4|5|6|8] [--group N] [--models-dir DIR]` is
+`quantize_model` as a command (section 17). `QuantizedMatrix` and
+`quantize_model` are exported; `quantize_matrix`, `dequantize` and the
+rest are internal. The default width is the constant `DEFAULT_BITS`.
+
+**The scheme.** A weight matrix, stored `(in, out)`, is quantized for each
+output in groups of `group` consecutive inputs. A group has a scale and an
+offset, `Float16`, and each weight a code of `bits` bits (4, 5, 6 or 8):
+`w = scale * code + offset`. That is `bits + 32 / group` bits a weight
+(5.5 at 5 bits and group 64), with no padding. `group * bits` must be a
+multiple of 32 (so that the codes of a group fill whole words) and `in` a
+multiple of `group`; otherwise `ArgumentError`. Every two-dimensional
+weight is quantized, the embedding and an untied head included; the norm
+weights stay `Float32`. `classes = (embed = 8, attention = 8, mlp = 8)`
+gives other widths to those weights; the file records the width of each
+tensor, so the result loads like any other. A mix is never the default.
+
+`range = :search` (the default) tries narrower ranges than the smallest
+and largest weight of a group and refits scale and offset by least
+squares to the codes; it is never worse than `:minmax` and the file does
+not depend on it. A scale may be zero (a constant group). Nothing may
+assume a scale is positive: the layout is MLX's, whose scales can be
+negative.
+
+**The file.** A model directory like any other (`config.json`,
+`generation_config.json`, `tokenizer.json`, `tokenizer_config.json`
+copied) with one `model.safetensors`. Its `__metadata__` has
+`format = "lllm-quant"`, `version = "1"`, `bits` (the default width),
+`group`, `range`, `source` (`org/name@commit`) and, when `classes` was
+used, `classes`. A file of a newer version, an unknown width, tensors
+that do not fit each other or a missing tensor raise `FormatError`. For
+each quantized weight `NAME` (for example
+`model.layers.0.self_attn.q_proj.weight`) there are two tensors:
+
+| tensor | dtype | file shape | as a Julia array |
+|---|---|---|---|
+| `NAME.codes` | `U32` | `[out, words]`, `words = in * bits / 32` | `(words, out)` |
+| `NAME.params` | `F16` | `[out, groups, 2]`, `groups = in / group` | `(2, groups, out)`: scale, then offset |
+
+The tensors the file has for weights that are not quantized (the norms)
+keep their names and `F32`. The width of a tensor is `32 * words / in`;
+the metadata gives the group size.
+
+The codes of one output (one column of `codes`) are one continuous
+stream of bits: the first code is in the lowest bits of the first word,
+code `k` (0-based) is at stream bits `bits * k` to `bits * k + bits - 1`,
+and a code that crosses a word boundary continues in the lowest bits of
+the next word. For 4 and 8 bits no code crosses a word. This is how
+MLX's `pack_and_quantize` packs for every width, so a reader of MLX files
+(milestone 8) maps their arrays onto these without repacking: groups
+along the inputs, scale and bias in the weights' type, `w = scale * code +
+bias`. `params` read as `UInt32` is `(groups, out)` with the scale in the
+low 16 bits; that is how the GPU reads it. The safetensors header is
+padded to a multiple of 8 bytes, so that the 32-bit words of the mapped
+file are aligned (`U32` is an element type of section 3).
+
+**Types.** `QuantizedMatrix{C, P}` holds `codes::C` (`(words, out)`
+`UInt32`), `params::P` (`(groups, out)` `UInt32`), `in`, `bits` and
+`group`; `size` is `(in, out)`. On the CPU the arrays are views of the
+mapped file; on the GPU they are `MtlMatrix{UInt32}` (the file's pages
+wrapped when aligned, else copied).
+
+**CPU.** `load_model(dir; device = :cpu)` of a quantized model gives the
+plain `Model` of section 13 with every weight expanded to `Float32`
+(`dequantize`). That is the reference; the reference operations do not
+change. `quantize_matrix(W; bits, group, range)` works on one matrix;
+`quantize_model` works tensor by tensor on the mapped source and writes
+the result under another name, renamed when complete, with `refs/main`
+last. A model that is already quantized raises `ArgumentError`.
+
+**GPU** (`ext/lLLMMetalExt/quant.jl`). `load_model(dir; device = :metal)`
+keeps the codes packed; `linear`, `linears` and `embed` have methods for
+the GPU `QuantizedMatrix`.
+
+- `linear` of one column is `qgemv_kernel!`, from the probe of
+  `docs/measurements.md` section 1. The unit of work is what packs
+  evenly, `lcm(bits, 32)` bits: 1 word of 8 codes (4 bits), 5 words of
+  32 codes (5), 3 words of 16 (6), 1 word of 4 (8). Inside a unit every
+  code is at a fixed place, so a code that crosses two words is two
+  shifts and an `or` with constants, and the sum over a unit unrolls
+  (an unrolled sum matters: a loop over the terms made the kernel 3
+  times slower). A lane takes `nu` whole units a step, a simdgroup
+  computes `c` outputs, a threadgroup holds `s` simdgroups (`Q_TUNE`,
+  for each width). The offset term needs the sum of `x` over each group,
+  computed once by `group_sums` (and shared by q, k, v and by gate, up,
+  through `linears`, when their group and width agree: the sums are
+  divided by the units in a group, which depends on the width), and is
+  added once for each unit.
+- Several columns (prefill): `expand_kernel!` writes the matrix as
+  `Float16` into one scratch array, kept between calls and as large as
+  the largest matrix used (`scratch_bytes()`, `release_scratch!()`), and
+  the library product follows. **Prefill therefore uses the expanded
+  weights rounded to `Float16`, and decode the unrounded ones.** The test
+  compares a chunk with a CPU model whose weights are rounded to
+  `Float16` (embedding not rounded; the head only for the product on all
+  columns). Measured on the 0.6B (31-token prompt, logits up to 26.6):
+  the GPU chunk differs from the CPU model (unrounded) by 0.012 to 0.016
+  at all widths (5 bits 0.016, 6 bits 0.0127), one token by 2e-4 to 4e-4.
+  Whether expanding to `Float32` instead costs speed is not measured and
+  is open; prefill stays on `Float16`.
+- `embed` expands the columns it needs (`qembed_kernel!`).
+
+**Tests.** `test/test_quantize.jl` (offline: packing for all widths,
+errors, a made-up model, the command), `test/test_metal_quant.jl` (GPU
+against CPU at all widths, one token and a chunk; matrices of different
+widths on one column), `test/live_serve_quant.jl` (`LLLM_LIVE=1`:
+Qwen3-0.6B quantized into a temporary cache and served by `bin/lllm serve
+--models-dir`; greedy text against the CPU, GPU memory below the 16-bit
+weights, a tool call and its continuation).

@@ -1092,3 +1092,268 @@ piece came 1.8 s after the start of the process. Qwen3-4B on the copy, one
 run: `ready` after 0.42 s, first piece of a 15-token prompt after 1.1 s
 (weights in the file cache; 3.6 s on the run before it), decode 35.8 tok/s
 after 1119 tokens. Nothing was written to standard error in these runs.
+
+## 10. Quantized weights (`bench/quant.jl`, `bench/quant_kernel.jl`)
+
+Quality of the weights written by `lllm quantize`, against the 16-bit model
+on the same tokens: 2048 positions of English text from `docs/*.md` in
+pieces of 512 and, for Qwen3-0.6B, the three fixture prompts (2295
+positions). "Same top" is the share of positions with the same top token;
+KL is the divergence from the 16-bit distribution. The machine was loaded
+(load average 9 to 60) while these ran; quality does not depend on that.
+
+The first version of the unit had 4 and 8 bits only. The tables up to
+"Other schemes, simulated" were made then and led to the 5 and 6 bit
+widths; the 4 and 8 bit layout is the same in the final one (a code never
+crosses a word), and the 0.6B rows at 4 and 8 bits were measured again on
+the final layout with the same numbers. The 4B rows at 4 and 8 bits were
+measured before the layout change and not repeated.
+
+Range of a group, `search` against `minmax` (group 64, Float16 scale and
+offset):
+
+| model | bits | range | same top | mean KL | max KL |
+|---|---|---|---|---|---|
+| 0.6B | 4 | search | 70.28 % | 0.348 | 8.69 |
+| 0.6B | 4 | minmax | 66.01 % | 0.421 | 12.2 |
+| 0.6B | 8 | search | 98.26 % | 0.00176 | 0.438 |
+| 0.6B | 8 | minmax | 98.13 % | 0.00175 | 0.413 |
+| 4B | 4 | search | 85.25 % | 0.123 | 13.3 |
+| 4B | 4 | minmax | 83.40 % | 0.129 | 7.78 |
+| 4B | 8 | search | 99.17 % | 0.000548 | 0.153 |
+| 4B | 8 | minmax | 99.17 % | 0.000579 | 0.147 |
+
+`search` is the default. The largest difference from the logits
+`transformers` recorded (0.6B, three prompts): 16-bit 0.00056, 8-bit 3.0,
+4-bit 15.0.
+
+Which tensors cost the most (4 bits, `search`, one class at 8 bits):
+
+| model | variant | same top | mean KL | max KL | file |
+|---|---|---|---|---|---|
+| 0.6B | all 4 bits | 70.28 % | 0.348 | 8.69 | 320 MiB |
+| 0.6B | embedding 8 | 70.54 % | 0.320 | 8.18 | 394 MiB |
+| 0.6B | attention 8 | 75.73 % | 0.226 | 7.97 | 404 MiB |
+| 0.6B | MLP 8 | 78.87 % | 0.136 | 4.55 | 446 MiB |
+| 0.6B | group 32 | 74.90 % | 0.265 | 11.3 | 355 MiB |
+| 4B | all 4 bits | 85.25 % | 0.123 | 13.3 | 2160 MiB |
+| 4B | embedding 8 | 86.38 % | 0.106 | 13.3 | 2344 MiB |
+| 4B | attention 8 | 86.47 % | 0.0923 | 14.1 | 2608 MiB |
+| 4B | MLP 8 | 89.65 % | 0.053 | 6.80 | 3441 MiB |
+| 4B | group 32 | 86.13 % | 0.0894 | 4.83 | 2398 MiB |
+
+No class explains the loss; the MLP matters most, the embedding least.
+
+Weight error (sum of squared error over sum of squares, group 64), 0.6B:
+4 bits 0.0066 to 0.0105 (`search` below `minmax` on every matrix), 8 bits
+2.5e-5 to 3.6e-5. GPU against CPU on the same quantized directory, 31-token
+prompt: one token 1.5e-4 (4 bits), 2.3e-4 (8 bits); a chunk 0.012 and 0.014
+(the chunk goes through Float16); same top token at 31 of 31.
+
+### Other schemes, simulated
+
+`bench/quant.jl MODEL --sim ROWS`: each matrix is quantized and expanded
+again, and the result is run as a Float16 model. Nothing is packed, so this
+measures the scheme only. Checked: 4 and 8 bits with groups of 64 give the
+numbers of the real models above. "bits" is code bits plus parameters
+(`32 / group` with Float16 scale and offset), and in brackets with the codes
+packed into 32-bit words (5 bits: 6 to a word, 6 bits: 5 to a word).
+
+| code bits | group | bits a weight | 0.6B same top | 0.6B mean KL | 0.6B max KL | 4B same top | 4B mean KL | 4B max KL |
+|---|---|---|---|---|---|---|---|---|
+| 4 | 64 | 4.5 | 70.28 % | 0.348 | 8.7 | 85.25 % | 0.123 | 13.3 |
+| 4 | 32 | 5.0 | 74.90 % | 0.265 | 11.3 | 86.13 % | 0.0894 | 4.83 |
+| 4 | 16 | 6.0 | 80.26 % | 0.178 | 12.8 | | | |
+| 5 | 64 | 5.5 (5.83) | 85.36 % | 0.086 | 6.98 | 92.92 % | 0.030 | 4.28 |
+| 5 | 32 | 6.0 (6.33) | 86.84 % | 0.0644 | 6.24 | | | |
+| 6 | 64 | 6.5 (6.9) | 92.37 % | 0.0321 | 7.08 | 96.39 % | 0.0081 | 1.20 |
+| 6 | 32 | 7.0 (7.4) | 93.81 % | 0.0182 | 3.56 | | | |
+| 8 | 64 | 8.5 | 98.30 % | 0.00176 | 0.438 | | | |
+| MLP 6, rest 4 | 64 | 5.39 (5.56) | 79.35 % | 0.159 | 7.09 | | | |
+| MLP 8, rest 5 | 64 | 6.83 (7.02) | 89.85 % | 0.0332 | 0.998 | 94.53 % (7.51 bits) | 0.0153 | 3.0 |
+| 4, scale and offset in 8 bits | 16 | 5.0 | 80.74 % | 0.171 | 12.8 | | | |
+| 4, scale and offset in 8 bits | 32 | 4.5 | 75.21 % | 0.265 | 11.7 | | | |
+
+The row with 8-bit scale and offset: for each output the scales are rounded
+to 8 bits relative to the largest scale, the offsets to 8 bits over their
+range, and the codes are found again for the rounded values. It costs
+`16 / group` bits a weight and loses almost nothing against Float16
+parameters (group 32: same KL 0.265 at 4.5 bits instead of 5.0). It was
+run on the 0.6B only.
+
+### The four widths, real quantized directories (final layout)
+
+`bench/quant.jl MODEL 4 5 6 8 --ranges search --only quality`; the files are
+the `model.safetensors` of the result. "Transformers" is the largest
+difference from the logits `transformers` recorded for the three fixture
+prompts (0.6B only). Rows marked * are the 4B at 4 and 8 bits, measured
+before the layout change.
+
+| model | bits | same top | mean KL | max KL | transformers | file |
+|---|---|---|---|---|---|---|
+| 0.6B | 16 | 100 % | 0 | 0 | 0.00056 | 1.40 GiB |
+| 0.6B | 4 | 70.28 % | 0.348 | 8.69 | 15.0 | 0.31 GiB |
+| 0.6B | 5 | 85.36 % | 0.086 | 6.98 | 12.6 | 0.38 GiB |
+| 0.6B | 6 | 92.37 % | 0.0321 | 7.08 | 13.4 | 0.45 GiB |
+| 0.6B | 8 | 98.26 % | 0.00176 | 0.438 | 3.0 | 0.59 GiB |
+| 4B | 16 | 100 % | 0 | 0 | | 7.49 GiB |
+| 4B | 4 * | 85.25 % | 0.123 | 13.3 | | 2.11 GiB |
+| 4B | 5 | 92.92 % | 0.030 | 4.28 | | 2.58 GiB |
+| 4B | 6 | 96.39 % | 0.0081 | 1.20 | | 3.04 GiB |
+| 4B | 8 * | 99.17 % | 0.000548 | 0.153 | | 3.98 GiB |
+
+The real 0.6B models at 4, 5, 6 and 8 bits give the same numbers, to the
+digits printed, as the simulated rows above (4 and 8 bits: 70.28 % and
+0.348; 98.26 % and 0.00176; 5 and 6 bits: 85.36 %, 0.086 and 92.37 %,
+0.0321). The same holds for the 4B at 5 and 6 bits (92.92 %, 0.030 and
+96.39 %, 0.0081).
+
+GPU against CPU on the same quantized directory, the 31-token prompt of the
+sanity check, largest absolute difference of the logits (largest logit
+about 26); same top token at 31 of 31 in all four:
+
+| bits | one token | chunk |
+|---|---|---|
+| 4 | 1.5e-4 | 0.012 |
+| 5 | 3.6e-4 | 0.016 |
+| 6 | 2.1e-4 | 0.0127 |
+| 8 | 2.3e-4 | 0.014 |
+
+The chunk goes through the expanded weights rounded to Float16; one token
+uses them unrounded. The 4 and 8 bit rows are from before the layout
+change; 5 and 6 bits were measured on the final one. Whether expanding to
+Float32 would cost speed has not been measured.
+
+### Kernel alone (`bench/quant_kernel.jl`)
+
+The product of one column with one 4096 x 16384 matrix (32 copies in turn,
+so that the weights are not in the cache), the best of 3 runs, with the
+settings in `Q_TUNE`. The machine was loaded (load average 10 to 14), so
+these are not quiet-machine rates; the probe of section 1 gave 5.7e11
+weights/s and 356 GB/s at 4 bits.
+
+| bits | Gweights/s | packed GB/s | per matrix |
+|---|---|---|---|
+| 4 | 597 | 336 | 112 us |
+| 5 | 518 | 356 | 130 us |
+| 6 | 443 | 360 | 152 us |
+| 8 | 330 | 350 | 204 us |
+
+All four reach about the same rate in packed bytes, 336 to 360 GB/s, so
+each is bound by memory rate and not by unpacking. A loop over the terms of
+a unit instead of an unrolled sum made the kernel 3 times slower (4 bits
+179, 5 bits 60 to 173 Gweights/s). `--tune` was tried at the same load: the
+best settings it found moved by more than the difference between settings
+from run to run, so `Q_TUNE` is the 4-bit setting of the first version and
+is not tuned.
+
+### `lllm quantize`, memory, and use
+
+`lllm quantize` on the 4B (load average about 9 at the start for 5 bits,
+about 32 for 4 bits):
+
+| bits | real | user | peak memory footprint | max resident | result |
+|---|---|---|---|---|---|
+| 4 | 25.9 s | 58.8 s | 2.35 GB | 8.55 GB | 2.1 GiB |
+| 5 | 36.6 s | 70.8 s | 2.49 GB | 10.2 GB | 2.6 GiB |
+
+The maximum resident size is mapped source pages; the footprint is what the
+process holds.
+
+Allocated GPU size after loading the 4B (`bench/quant.jl`, in GiB, with
+the size of the weights file): 16-bit 7.54 (7.49); 4 bits 2.16 (2.11); 5
+bits 2.62 and 2.67 in two runs (2.58); 6 bits 3.14 (3.04); 8 bits 4.08
+(3.98). At 5 bits that is 43 to 96 MB above the file; the readings are
+rounded to 0.01 GiB, and at 6 and 8 bits the difference is 0.10 GiB, about
+107 MB.
+
+The scratch array of prefill (Float16, kept between calls): the largest
+layer matrix that is expanded, 1024 x 3072 on the 0.6B, 6,291,456 bytes
+(`scratch_bytes()` after a 200-token prefill: 6,291,456); on the 4B the
+largest is 2560 x 9728, 49,807,360 bytes (47.5 MiB), computed, not run. The
+head is expanded only for a product on all columns (`all_logits`): 311 MB on
+the 0.6B (measured by `scratch_bytes()`), 778 MB on the 4B (computed). The
+scratch is freed by `release_scratch!()` only, not by `release!(ctx)`.
+The allocated size cannot separate 6 MB from the other changes between
+readings (activations and caches): after a prefill of 200 tokens on the
+0.6B at 5 bits it read 567,148,544 bytes against 459,931,648 after loading,
+the difference being mostly the KV cache of the context.
+
+Through `lllm serve` (`--models-dir` in the scratch directory, device
+metal), the tool-call turn of `test/live_serve.jl` on the quantized models
+at 5 bits: on the 0.6B the first turn finished with `tool_calls`, the call
+`get_weather {"city": "Paris"}`; the second turn ended normally, 171 of 215
+prompt tokens from the cache, "The current weather in Paris is sunny with a
+temperature of 21 degrees." (GPU bytes 681,279,488). On the 4B the same
+call, then "The weather in Paris is sunny with a temperature of 21
+degrees." (GPU bytes 3,149,692,928).
+
+### Whole-model speed, taken on a loaded machine
+
+**The machine was loaded while all of these were measured, and the 16-bit
+model decoded at 11 to 18 tok/s, about half its usual 34 to 36, in the same
+runs. They are not results: do not read a tok/s from them, and do not
+extrapolate to a quiet machine. The acceptance speed table (the 4B at 16,
+4, 5, 6 and 8 bits, and the 0.6B at 5 bits, each at least 3 times with best
+and spread) is still to be taken on a quiet machine.** They are listed so
+that the ratios and the load can be seen. Qwen3-4B, best of 3 runs of the
+old `bench/quant.jl` (one model after the other), the load average at the end
+of each line:
+
+Run A, load 6 to 10 (best of 3):
+
+| model | decode, 200 tokens | prefill 2000 | decode after 6000 |
+|---|---|---|---|
+| 16-bit | 17.9 tok/s (load 6.7) | 451 tok/s (6.9) | 11.0 tok/s (6.8) |
+| 5 bits | 35.2 (8.8) | 383 (9.0) | 28.4 (6.1) |
+| 6 bits | 26.2 (9.7) | 376 (9.1) | 21.7 (10.4) |
+
+Run B, load 14 to 44 (best of 3):
+
+| model | decode, 200 tokens | prefill 2000 | decode after 6000 |
+|---|---|---|---|
+| 16-bit | 16.5 tok/s (19.0) | 555 tok/s (23.2) | 11.6 tok/s (24.9) |
+| 4 bits | 28.2 (19.1) | 360 (18.7) | 16.1 (25.3) |
+| 5 bits | 21.1 (20.1) | 314 (21.9) | 17.2 (21.6) |
+| 6 bits | 25.6 (17.9) | 383 (15.6) | 20.3 (15.8) |
+| 8 bits | 14.8 (25.8) | 350 (23.5) | 10.8 (44.2) |
+
+Three other runs at load 15 to 50 gave a 16-bit decode of 18.5, 18.3 and
+14.9 tok/s. The rows disagree with each other (5 bits decodes at 35.2 in run
+A and 21.1 in run B), which is the effect of the load. A check of the new
+interleaved `bench/quant.jl` on the 0.6B at load 50 to 100 (2 rounds, short
+prompts) gave a 16-bit decode of 21.5 tok/s in one round and 166.6 in the
+next. Prefill of 2000 tokens is below the 16-bit rate in every run; the
+ratio in run A is 0.85, in run B 0.57 to 0.69 at 5 and 6 bits, and none of
+these is a result.
+
+Found in review: load was only part of it. The lid of the machine was
+closed for these runs and for the ones above. `pmset -g log` shows a cycle
+of about 45 seconds of dark wake and 2 to 5 minutes of sleep, with sleeps
+for "Dark Wake Thermal Emergency" among them (92 sleeps on the two days). A
+run goes on through the wake periods at a lowered rate and stands still in
+the sleeps: one decode step of the 4B took 260 s, and rows of 0.3 to 0.6
+tok/s come from that. In that state `main` and the unit's branch decode the
+16-bit 4B at the same rate (90 steps, three times each, twice: `main` 15.1
+to 17.0 tok/s, the branch 12.0 to 19.1 without the round that slept), so
+the low 16-bit rates are the machine and not a change of the unit. One more
+run of the interleaved `bench/quant.jl` in that state (4B, 3 rounds, best):
+16-bit 12.1 tok/s decode and 520 tok/s prefill, 5 bits 37.0 and 415, 6
+bits 35.5 and 420; allocated 8.13, 3.22 and 3.69 GiB with the context of a
+2000-token prefill. Not results either. Before a speed run, check that the
+lid is open and that the 16-bit 4B decodes near 34 tok/s:
+
+```
+ioreg -r -k AppleClamshellState -d 4 | grep AppleClamshellState
+pmset -g log | grep -a -E "Entering Sleep|DarkWake from" | tail
+```
+
+`bench/quant.jl --only speed` now measures the models interleaved in
+rounds (16-bit, then each width, then again), prints and flushes each line
+with the 1-minute load average and the ratio to the 16-bit rate of the same
+round, and ends with the best, smallest and largest of the rounds. A round
+on the 4B loads and frees each model; from the earlier loaded runs (not
+measured with the new script) a model takes about a minute for the short
+decode, prefill and the 6000-token decode, so a round of 16-bit and 4
+widths is about 5 minutes; `--long 0` leaves the 6000-token decode out and
+`--tokens`, `--prefill` and `--short` make it shorter.
