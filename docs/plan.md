@@ -12,9 +12,8 @@ compiled `lllm` and the documentation for users. Milestone 4 is in work
 unit `quant` is merged, with `lllm quantize`, the file format, the GPU
 kernels and their tests; open are the speed table on a quiet machine, the
 choice between 5 and 6 bits as the default (5 for now), and the 8B and
-14B models of its "done when". The
-contracts between files are in `docs/architecture.md`, the work units in
-`docs/implementation.md`.
+14B models of its "done when". The contracts between files are in
+`docs/architecture.md`, the work units in `docs/implementation.md`.
 
 ## 1. Is Julia possible? Yes
 
