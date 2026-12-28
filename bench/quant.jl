@@ -4,7 +4,7 @@
 #     julia -t 10 --project=bench bench/quant.jl MODEL [BITS ...]
 #         [--dir DIR] [--ranges search,minmax] [--positions 2048]
 #         [--only quality|speed] [--runs 3] [--long 6000] [--short 200]
-#         [--tokens 128] [--prefill 2000]
+#         [--tokens 128] [--prefill 2000] [--sixteen no]
 #
 # MODEL is a name in the cache (`Qwen/Qwen3-0.6B`), BITS are 4, 5, 6 and 8 (all
 # by default). The quantized models are written to DIR (default: a new
@@ -21,8 +21,9 @@
 # `--long` tokens (0 leaves it out), prefill of `--prefill` tokens, allocated
 # GPU memory. Each line is printed and flushed when measured, with the
 # 1-minute load average and the ratio to the 16-bit rate of the same round;
-# at the end the best, smallest and largest of the rounds. Needs Metal.jl
-# 1.13.
+# at the end the best, smallest and largest of the rounds. `--sixteen no`
+# leaves the 16-bit model out of the speed rounds, for a model whose 16-bit
+# weights do not fit in GPU memory. Needs Metal.jl 1.13.
 
 using Metal
 using lLLM
@@ -185,8 +186,12 @@ best_spread(v) = (maximum(v), minimum(v), maximum(v))
 function speed_rounds(src, dirs, tok, opts)
     story = "The quick brown fox jumps over the lazy dog near the river bank. "
     base  = encode(tok, "Write a long story about a fox. " * story^60)
-    labels = ["16-bit"; ["$b bits" for (b, _) in dirs]]
-    paths  = [src; [d for (_, d) in dirs]]
+    labels = ["$b bits" for (b, _) in dirs]
+    paths  = [d for (_, d) in dirs]
+    if opts.sixteen
+        pushfirst!(labels, "16-bit")
+        pushfirst!(paths, src)
+    end
     ks     = opts.long > 0 ? (:short, :prefill, :long) : (:short, :prefill)
     names  = Dict(
         :short   => "decode, $(opts.short) tokens",
@@ -204,7 +209,7 @@ function speed_rounds(src, dirs, tok, opts)
             m  = nothing
             GC.gc()
             Metal.synchronize()
-            ref === nothing && (ref = r)
+            label == "16-bit" && (ref = r)
             for k in ks
                 push!(results[label][k], r[k])
             end
@@ -214,7 +219,7 @@ function speed_rounds(src, dirs, tok, opts)
                     [
                         string(
                             " ", names[k], " ", round(r[k]; digits = 1),
-                            label == "16-bit" ? "" :
+                            ref === nothing || label == "16-bit" ? "" :
                                 " (" * string(round(r[k] / ref[k]; digits = 2)) *
                                 " of 16-bit)"
                         ) for k in ks
@@ -482,7 +487,8 @@ function main()
             short   = parse(Int, option("--short", "200")),
             tokens  = parse(Int, option("--tokens", "128")),
             prefill = parse(Int, option("--prefill", "2000")),
-            long    = parse(Int, option("--long", "6000"))
+            long    = parse(Int, option("--long", "6000")),
+            sixteen = option("--sixteen", "yes") == "yes"
         )
         for (b, r) in variants
             r == first(ranges) && say(
