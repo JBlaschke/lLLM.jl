@@ -3,7 +3,8 @@
 #
 #     julia -t 10 --project=bench bench/quant.jl MODEL [BITS ...]
 #         [--dir DIR] [--ranges search,minmax] [--positions 2048]
-#         [--only quality|speed] [--runs 3] [--long 6000]
+#         [--only quality|speed] [--runs 3] [--long 6000] [--short 200]
+#         [--tokens 128] [--prefill 2000]
 #
 # MODEL is a name in the cache (`Qwen/Qwen3-0.6B`), BITS are 4, 5, 6 and 8 (all
 # by default). The quantized models are written to DIR (default: a new
@@ -15,9 +16,13 @@
 # of positions with the same top token, the mean and the largest KL
 # divergence from the 16-bit distribution, and for the fixture prompts the
 # largest difference from the logits `transformers` recorded.
-# Speed: decode after a prompt of 200 tokens and after `--long` tokens,
-# prefill of 2000 tokens, load time and allocated GPU memory, each beside
-# `uptime`. Needs Metal.jl 1.13.
+# Speed: rounds over 16-bit and the quantized models in turn (each model is
+# loaded and freed in a round): decode after `--short` tokens and after
+# `--long` tokens (0 leaves it out), prefill of `--prefill` tokens, allocated
+# GPU memory. Each line is printed and flushed when measured, with the
+# 1-minute load average and the ratio to the 16-bit rate of the same round;
+# at the end the best, smallest and largest of the rounds. Needs Metal.jl
+# 1.13.
 
 using Metal
 using lLLM
@@ -127,57 +132,108 @@ end
 
 # ---- speed -----------------------------------------------------------------
 
-function speed(label, model, tok, long)
-    story  = "The quick brown fox jumps over the lazy dog near the river bank. "
-    base   = encode(tok, "Write a long story about a fox. " * story^60)
-    prompt = base[1:200]
+# The 1-minute load average, for the line of each number.
+function load1()
+    t = read(`uptime`, String)
+    m = match(r"load averages?: ([0-9.,]+)", t)
+    return m === nothing ? "?" : replace(split(m.captures[1], r"[ ]+")[1], "," => "")
+end
+
+# Print and flush at once, so that a run that is killed keeps what it had.
+function say(args...)
+    println(args...)
+    flush(stdout)
+end
+
+# One round for one model: decode after a short prompt, prefill, decode
+# after a long one, each once. Returns tok/s and the load average.
+function measure(model, tok, base, opts)
     greedy = SamplingParams(temperature = 0.0)
-    runs   = parse(Int, option("--runs", "3"))
+    prompt = base[1:opts.short]
+    r = Dict{Symbol, Any}()
 
-    ctx = Context(model; capacity = 256)
-    generate(ctx, tok, prompt; max_tokens = 8, sampling = greedy)
+    ctx = Context(model; capacity = opts.short + opts.tokens + 8)
+    g   = generate(ctx, tok, prompt; max_tokens = opts.tokens, sampling = greedy)
+    r[:short] = length(g.tokens) / g.decode_seconds
     release!(ctx)
-    Metal.synchronize()
 
-    best = 0.0
-    for _ in 1:runs
-        ctx  = Context(model; capacity = 512)
-        r    = generate(ctx, tok, prompt; max_tokens = 256, sampling = greedy)
-        best = max(best, length(r.tokens) / r.decode_seconds)
+    two = Int32[base[1 + mod(i, length(base))] for i in 0:opts.prefill - 1]
+    ctx = Context(model; capacity = opts.prefill + 64)
+    t   = @elapsed (prefill!(ctx, two); Metal.synchronize())
+    r[:prefill] = opts.prefill / t
+    r[:allocated] = allocated()
+    release!(ctx)
+
+    if opts.long > 0
+        far = Int32[base[1 + mod(i, length(base))] for i in 0:opts.long - 1]
+        ctx = Context(model; capacity = opts.long + 256)
+        g   = generate(ctx, tok, far; max_tokens = opts.tokens, sampling = greedy)
+        r[:long] = length(g.tokens) / g.decode_seconds
         release!(ctx)
     end
-    println(
-        rpad(label, 22), " decode ", round(best; digits = 1),
-        " tok/s after 200 tokens; ", uptime()
-    )
+    r[:load] = load1()
+    return r
+end
 
-    two = Int32[base[1 + mod(i, length(base))] for i in 0:1999]
-    pre = 0.0
-    for _ in 1:runs
-        ctx = Context(model; capacity = 2560)
-        t   = @elapsed (prefill!(ctx, two); Metal.synchronize())
-        pre = max(pre, 2000 / t)
-        release!(ctx)
-    end
-    println(
-        rpad(label, 22), " prefill ", round(pre; digits = 0),
-        " tok/s (2000 tokens); allocated ", gib(allocated()),
-        " GiB; ", uptime()
-    )
+best_spread(v) = (maximum(v), minimum(v), maximum(v))
 
-    far    = Int32[base[1 + mod(i, length(base))] for i in 0:long - 1]
-    best   = 0.0
-    for _ in 1:runs
-        ctx  = Context(model; capacity = long + 256)
-        r    = generate(ctx, tok, far; max_tokens = 64, sampling = greedy)
-        best = max(best, length(r.tokens) / r.decode_seconds)
-        release!(ctx)
-    end
-    println(
-        rpad(label, 22), " decode ", round(best; digits = 1),
-        " tok/s after ", long, " tokens; allocated ", gib(allocated()),
-        " GiB; ", uptime()
+# Rounds over all models, each round in the order 16-bit, then the widths.
+# The models are loaded and freed in each round (the 4B in all widths does
+# not fit in GPU memory at once). The ratio is to the 16-bit rate of the
+# same round; best, smallest and largest of the rounds are printed at the
+# end of each round.
+function speed_rounds(src, dirs, tok, opts)
+    story = "The quick brown fox jumps over the lazy dog near the river bank. "
+    base  = encode(tok, "Write a long story about a fox. " * story^60)
+    labels = ["16-bit"; ["$b bits" for (b, _) in dirs]]
+    paths  = [src; [d for (_, d) in dirs]]
+    ks     = opts.long > 0 ? (:short, :prefill, :long) : (:short, :prefill)
+    names  = Dict(
+        :short   => "decode, $(opts.short) tokens",
+        :prefill => "prefill $(opts.prefill)",
+        :long    => "decode after $(opts.long)"
     )
+    results = Dict(l => Dict(k => Float64[] for k in ks) for l in labels)
+    for rd in 1:opts.runs
+        ref = nothing
+        for (label, path) in zip(labels, paths)
+            t0 = time()
+            m  = load_model(path; device = :metal)
+            lt = time() - t0
+            r  = measure(m, tok, base, opts)
+            m  = nothing
+            GC.gc()
+            Metal.synchronize()
+            ref === nothing && (ref = r)
+            for k in ks
+                push!(results[label][k], r[k])
+            end
+            say(
+                "round ", rd, " ", rpad(label, 7),
+                join(
+                    [
+                        string(
+                            " ", names[k], " ", round(r[k]; digits = 1),
+                            label == "16-bit" ? "" :
+                                " (" * string(round(r[k] / ref[k]; digits = 2)) *
+                                " of 16-bit)"
+                        ) for k in ks
+                    ], ";"
+                ),
+                "; allocated ", gib(r[:allocated]), " GiB; load ", r[:load],
+                "; load time ", round(lt; digits = 1), " s"
+            )
+        end
+    end
+    say("-- best (smallest, largest) over ", opts.runs, " rounds; ", uptime())
+    for l in labels, k in ks
+        v = results[l][k]
+        say(
+            rpad(l, 8), rpad(names[k], 22), round(maximum(v); digits = 1),
+            " (", round(minimum(v); digits = 1), ", ",
+            round(maximum(v); digits = 1), ")"
+        )
+    end
     return nothing
 end
 
@@ -421,30 +477,21 @@ function main()
     end
 
     if only != "quality"
-        t0    = time()
-        model = load_model(src; device = :metal)
-        load  = time() - t0
-        println("16-bit load ", round(load; digits = 1), " s; allocated ",
-            gib(allocated()), " GiB; ", uptime())
-        speed("16-bit", model, tok, long)
-        model = nothing
-        GC.gc()
-        Metal.synchronize()
+        opts = (
+            runs    = parse(Int, option("--runs", "3")),
+            short   = parse(Int, option("--short", "200")),
+            tokens  = parse(Int, option("--tokens", "128")),
+            prefill = parse(Int, option("--prefill", "2000")),
+            long    = parse(Int, option("--long", "6000"))
+        )
         for (b, r) in variants
-            r == first(ranges) || continue
-            t0 = time()
-            qm = load_model(dirs[(b, r)]; device = :metal)
-            load = time() - t0
-            println(
-                "$b bits load ", round(load; digits = 1), " s; allocated ",
-                gib(allocated()), " GiB (file ",
-                gib(weights_bytes(dirs[(b, r)])), " GiB); ", uptime()
+            r == first(ranges) && say(
+                "$b bits file ", gib(weights_bytes(dirs[(b, r)])), " GiB"
             )
-            speed("$b bits", qm, tok, long)
-            qm = nothing
-            GC.gc()
-            Metal.synchronize()
         end
+        say("16-bit file ", gib(weights_bytes(src)), " GiB")
+        dl = [(b, dirs[(b, r)]) for (b, r) in variants if r == first(ranges)]
+        speed_rounds(src, dl, tok, opts)
     end
     keep === nothing && rm(work; recursive = true)
     return nothing

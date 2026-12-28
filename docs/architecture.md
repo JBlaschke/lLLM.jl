@@ -1165,7 +1165,11 @@ the GPU `QuantizedMatrix`.
   weights rounded to `Float16`, and decode the unrounded ones.** The test
   compares a chunk with a CPU model whose weights are rounded to
   `Float16` (embedding not rounded; the head only for the product on all
-  columns).
+  columns). Measured on the 0.6B (31-token prompt, logits up to 26.6):
+  the GPU chunk differs from the CPU model (unrounded) by 0.012 to 0.016
+  at all widths (5 bits 0.016, 6 bits 0.0127), one token by 2e-4 to 4e-4.
+  Whether expanding to `Float32` instead costs speed is not measured and
+  is open; prefill stays on `Float16`.
 - `embed` expands the columns it needs (`qembed_kernel!`).
 
 **Tests.** `test/test_quantize.jl` (offline: packing for all widths,

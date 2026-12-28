@@ -866,3 +866,15 @@ Acceptance:
 Not part of the unit: the 8B and 14B models (the milestone's own
 numbers). They need downloads; the reviewer measures them after the
 merge.
+
+State (end of the work). Met: the format, the CPU side, the kernels at
+4, 5, 6 and 8 bits, quality tables on real directories (they match the
+simulation), `lllm quantize` time and memory, memory after loading within
+100 MB of the file, the tool-call turn through `lllm serve` on the 0.6B
+and 4B at 5 bits (by hand), the documents, the offline suite, `test_metal`,
+`live_metal`, `live_serve`, the docs build. Open: the speed table
+(`bench/quant.jl` is ready, interleaved rounds with spread and load; the
+machine was too loaded to take it) and so the speed targets are
+unverified; the kernel settings `Q_TUNE` are not tuned; `Float32` against
+`Float16` expansion in prefill is not measured; no live test covers a
+quantized model through `lllm serve` (the turn was run by hand).
