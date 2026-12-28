@@ -171,7 +171,7 @@ function cpu_part()
     note("serve on a model directory: text, status, cancel, release, shutdown")
 
     # a quantized model, made by the command and read by the CPU
-    qdir = joinpath(SCRATCH, "tiny-q4")
+    qdir = joinpath(SCRATCH, "tiny-q5")
     code = lLLM.main(
         ["quantize", dir, "--group", "32", "--dest", qdir];
         output = IOBuffer()
@@ -281,7 +281,7 @@ function gpu_part()
         ))
         ask(c, Dict("id" => "st", "op" => "status"))
         stop!(c)
-        for bits in (4, 8)
+        for bits in (4, 5, 6, 8)
             qdir = quantize_model(
                 dir; bits, group = 64, dest = joinpath(SCRATCH, "q$bits-$heads")
             )

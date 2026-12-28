@@ -5,7 +5,7 @@
 #         [--dir DIR] [--ranges search,minmax] [--positions 2048]
 #         [--only quality|speed] [--runs 3] [--long 6000]
 #
-# MODEL is a name in the cache (`Qwen/Qwen3-0.6B`), BITS are 4 and 8 (both
+# MODEL is a name in the cache (`Qwen/Qwen3-0.6B`), BITS are 4, 5, 6 and 8 (all
 # by default). The quantized models are written to DIR (default: a new
 # temporary directory, removed at the end), one for each width and range.
 #
@@ -129,7 +129,7 @@ end
 
 function speed(label, model, tok, long)
     story  = "The quick brown fox jumps over the lazy dog near the river bank. "
-    base   = encode(tok, "Write a long story about a fox. " * story^12)
+    base   = encode(tok, "Write a long story about a fox. " * story^60)
     prompt = base[1:200]
     greedy = SamplingParams(temperature = 0.0)
     runs   = parse(Int, option("--runs", "3"))
@@ -334,7 +334,7 @@ function main()
     values = Set(i + 1 for i in flags)
     args   = [ARGS[i] for i in eachindex(ARGS) if !(i in flags || i in values)]
     name   = args[1]
-    bits   = isempty(args[2:end]) ? [4, 8] : parse.(Int, args[2:end])
+    bits   = isempty(args[2:end]) ? [4, 5, 6, 8] : parse.(Int, args[2:end])
     ranges = Symbol.(split(option("--ranges", "search,minmax"), ","))
     only   = option("--only", "both")
     long   = parse(Int, option("--long", "6000"))

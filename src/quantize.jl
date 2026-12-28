@@ -306,8 +306,8 @@ function _qtensors(w::WeightFiles, name, dims)
     words = length(ci.shape) == 2 ? ci.shape[2] : 0
     bits  = words == 0 ? 0 : 32 * words ÷ nin
     if ci.dtype != :U32 || pi.dtype != :F16 || bits ∉ QUANT_WIDTHS ||
-            info.group * bits % 32 != 0 || 32 * words != bits * nin || ci.shape != [nout, words] ||
-            pi.shape != [nout, ng, 2]
+            info.group * bits % 32 != 0 || 32 * words != bits * nin ||
+            ci.shape != [nout, words] || pi.shape != [nout, ng, 2]
         throw(FormatError(
             "tensors $c and $p do not describe a $nin x $nout matrix " *
             "quantized in groups of $(info.group)"
