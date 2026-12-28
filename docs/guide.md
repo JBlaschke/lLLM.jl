@@ -121,7 +121,7 @@ check.
 | `Qwen/Qwen3-0.6B` | 1.2 GB | Tested. Small and quick; good for trying things out. It makes mistakes a larger model does not (section 4 shows one). |
 | `Qwen/Qwen3-4B` | 7.5 GB | Tested, also as the model of a coding agent with tools. |
 | `Qwen/Qwen3-1.7B` | | Should work; not run. |
-| `Qwen/Qwen3-8B` | about 16 GB | Not run. With its caches it needs more than half the memory of a 36 GB machine. |
+| `Qwen/Qwen3-8B` | 15.3 GB | Tested quantized to 5 bits (5.3 GB, next section). Not run at 16 bits: with its caches it needs more than half the memory of a 36 GB machine. |
 
 The weights are used as published, at 16 bits, unless you quantize them
 (next section).
@@ -170,21 +170,24 @@ section 10):
 last changed.) The small model suffers most; at 4 bits the 0.6B is of
 little use.
 
-Speed on an M4 Max, Qwen3-4B, in tokens per second (one run on a fairly
-quiet machine; `docs/measurements.md`, section 10):
+Speed on an M4 Max, Qwen3-4B, in tokens per second (best of three runs
+on a quiet machine; `docs/measurements.md`, section 10):
 
 | Bits | Answering | Answering after 6000 tokens | Reading a prompt | GPU memory |
 |---|---|---|---|---|
-| 16 | 34 | 28 | 1150 | 8.1 GiB |
-| 4 | 76 | 53 | 780 | 2.8 GiB |
-| 5 | 72 | 52 | 810 | 3.2 GiB |
-| 6 | 66 | 46 | 820 | 3.7 GiB |
-| 8 | 56 | 41 | 820 | 4.6 GiB |
+| 16 | 37 | 30 | 1130 | 8.1 GiB |
+| 4 | 85 | 55 | 770 | 2.8 GiB |
+| 5 | 82 | 53 | 780 | 3.2 GiB |
+| 6 | 73 | 50 | 780 | 3.7 GiB |
+| 8 | 60 | 43 | 780 | 4.6 GiB |
 
 A quantized model answers about twice as fast as the 16-bit one, because
 answering is bound by how fast the weights can be read. It reads a prompt
 at about 70 % of the 16-bit rate: for a prompt the weights are expanded
 first. The memory is with the cache of a 2000-token conversation.
+`Qwen/Qwen3-8B` at 5 bits is a file of 5.3 GiB, takes 5.9 GiB of GPU
+memory, answers at about 50 tokens per second (38 after 6000 tokens) and
+reads a prompt at about 450.
 
 ## 4. From Julia
 

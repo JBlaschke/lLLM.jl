@@ -26,8 +26,8 @@ Early. What works today:
 - on an M4 Max: Qwen3-4B answers at about 36 tokens per second (27 after a
   context of 6000 tokens) and reads a prompt at about 900 to 1200 tokens
   per second. Quantized to 5 bits it takes 2.6 GB instead of 7.5 and
-  answers at about 72 tokens per second (52 after 6000 tokens); it reads
-  a prompt at about 800.
+  answers at about 80 tokens per second (53 after 6000 tokens); it reads
+  a prompt at about 780.
 
 Not yet: other model families, images, several generations at once.
 `docs/plan.md` has the roadmap.

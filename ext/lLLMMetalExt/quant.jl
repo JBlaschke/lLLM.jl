@@ -181,8 +181,8 @@ end
 const Q_TUNE = Dict(
     4 => (nu = 2, c = 2, s = 4),
     5 => (nu = 1, c = 2, s = 4),
-    6 => (nu = 1, c = 2, s = 4),
-    8 => (nu = 2, c = 2, s = 4),
+    6 => (nu = 1, c = 1, s = 2),
+    8 => (nu = 4, c = 1, s = 4),
 )
 
 function qgemv!(y, Q::QMat, x, xs; tune = Q_TUNE[Q.bits])

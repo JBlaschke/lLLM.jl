@@ -1244,8 +1244,8 @@ each is bound by memory rate and not by unpacking. A loop over the terms of
 a unit instead of an unrolled sum made the kernel 3 times slower (4 bits
 179, 5 bits 60 to 173 Gweights/s). `--tune` was tried at the same load: the
 best settings it found moved by more than the difference between settings
-from run to run, so `Q_TUNE` is the 4-bit setting of the first version and
-is not tuned.
+from run to run, so `Q_TUNE` was left at the 4-bit setting of the first
+version. It was tuned later on a quiet machine ("Whole-model speed" below).
 
 ### `lllm quantize`, memory, and use
 
@@ -1291,67 +1291,90 @@ degrees." (GPU bytes 3,149,692,928).
 ### Whole-model speed
 
 `bench/quant.jl MODEL [BITS ...] --ranges search --only speed --runs 3
---long 6000`, lid open, no sleep during the runs (`pmset -g log`). The
-models are measured in rounds, 16-bit first and then each width; tok/s,
-and in brackets the ratio to the 16-bit rate of the same round. "Allocated"
-is the GPU size with the context of the 2000-token prefill.
+--long 6000`, lid open, no sleep during the runs (`pmset -g log`), load
+average 2.2 to 4.6. The models are measured in rounds, 16-bit first and
+then each width; tok/s. "Allocated" is the GPU size with the context of
+the 2000-token prefill. The first round of a process is slower than the
+others (the 0.6B at 5 bits decodes at 171 tok/s in round 1 and 230 in
+rounds 2 and 3), so the best of three is given, and in brackets the
+smallest.
 
-Qwen3-4B, round 1 (load average 6.3 to 8.7):
-
-| model | decode, 200 tokens | prefill 2000 | decode after 6000 | allocated |
-|---|---|---|---|---|
-| 16-bit | 33.6 | 1152 | 28.0 | 8.08 GiB |
-| 4 bits | 75.7 (2.25) | 782 (0.68) | 52.8 (1.88) | 2.75 GiB |
-| 5 bits | 71.9 (2.14) | 806 (0.70) | 52.2 (1.86) | 3.22 GiB |
-| 6 bits | 65.7 (1.96) | 824 (0.71) | 46.1 (1.65) | 3.69 GiB |
-| 8 bits | 56.2 (1.67) | 824 (0.72) | 40.5 (1.44) | 4.62 GiB |
-
-Compile jobs of another project started during round 2, and the load
-average went to 12 to 22 in rounds 2 and 3. Best of the three rounds, and
-the smallest in brackets:
-
-| model | decode, 200 tokens | prefill 2000 | decode after 6000 |
-|---|---|---|---|
-| 16-bit | 33.7 (32.4) | 1152 (779) | 28.0 (22.4) |
-| 4 bits | 84.1 (75.7) | 782 (644) | 52.8 (38.8) |
-| 5 bits | 73.4 (67.4) | 806 (638) | 52.2 (31.0) |
-| 6 bits | 70.9 (65.7) | 824 (613) | 46.1 (30.7) |
-| 8 bits | 57.4 (42.0) | 824 (632) | 40.5 (32.4) |
-
-Decode after a short prompt held up under the load (5 bits: 67.4 to 73.4);
-prefill and the decode after 6000 tokens did not, so for those two columns
-round 1 is the one to read.
-
-Qwen3-0.6B at 5 bits, three rounds at load 12.5 to 15.6 (no quiet round),
-best and the smallest in brackets:
+Qwen3-4B:
 
 | model | decode, 200 tokens | prefill 2000 | decode after 6000 | allocated |
 |---|---|---|---|---|
-| 16-bit | 166.2 (141.4) | 6396 (5099) | 96.1 (78.9) | 1.58 GiB |
-| 5 bits | 226.8 (166.2) | 4926 (4140) | 116.8 (74.1) | 0.86 GiB |
+| 16-bit | 37.0 (34.2) | 1132 (811) | 29.5 (25.8) | 8.13 GiB |
+| 4 bits | 84.7 (78.5) | 767 (763) | 55.2 (53.0) | 2.75 GiB |
+| 5 bits | 81.5 (74.1) | 780 (659) | 53.2 (52.1) | 3.22 GiB |
+| 6 bits | 73.2 (68.9) | 780 (705) | 50.0 (48.9) | 3.69 GiB |
+| 8 bits | 60.4 (57.9) | 782 (724) | 43.4 (42.6) | 4.62 GiB |
+
+Rounds 2 and 3 agree: 16-bit 36.6 and 37.0, 5 bits 81.2 and 81.5 (2.22
+and 2.20 of the 16-bit rate of the round); prefill at 5 bits 775 and 780
+against 1110 and 1132 (0.70 and 0.69); after 6000 tokens 53.2 and 53.0
+against 29.5 and 29.1 (1.81 and 1.82).
+
+Qwen3-0.6B:
+
+| model | decode, 200 tokens | prefill 2000 | decode after 6000 | allocated |
+|---|---|---|---|---|
+| 16-bit | 165.4 (143.2) | 6367 (5022) | 96.9 (81.2) | 1.58 GiB |
+| 5 bits | 230.5 (170.7) | 4920 (4153) | 115.4 (114.3) | 0.86 GiB |
+
+Qwen3-8B at 5 bits (`--sixteen no`: the 16-bit weights, 15.26 GiB, were
+not put on the GPU). The file is 5.25 GiB; `lllm quantize` took 86 s with
+a peak memory footprint of 6.15 GB (maximum resident 11.2 GB, load average
+14 to 34 at the time):
+
+| model | decode, 200 tokens | prefill 2000 | decode after 6000 | allocated |
+|---|---|---|---|---|
+| 5 bits | 51.5 (46.0) | 455 (438) | 38.1 (34.8) | 5.94 GiB |
+
+After loading alone the 8B takes 5.29 GiB. That is the first half of the
+milestone's "done when" (an 8B model at 5 bits at 40 tok/s or better).
 
 Against the targets of the unit:
 
 - the 4B at 5 bits decodes at 55 tok/s or better after a short prompt:
-  met, 67.4 to 73.4;
-- at 6 bits 50 tok/s or better: met, 65.7 to 70.9;
-- the 0.6B at 5 bits not under 120 tok/s: met, 166 to 227;
+  met, 81.5;
+- at 6 bits 50 tok/s or better: met, 73.2;
+- the 0.6B at 5 bits not under 120 tok/s: met, 230;
 - prefill of 2000 tokens at 5 bits at 80 % of the 16-bit rate or better:
-  **not met** on the 4B, 0.70 in the quiet round (0.68 to 0.72 at all four
-  widths; 0.81, 0.83 and 0.77 on the 0.6B). The widths do not differ, so
-  the cost is in expanding each matrix to `Float16` for every chunk and not
-  in the unpacking. Not looked into further.
+  **not met** on the 4B, 0.69 to 0.70 (the same at all four widths; 0.77
+  on the 0.6B). The widths do not differ, so the cost is in expanding each
+  matrix to `Float16` for every chunk and not in the unpacking. Not looked
+  into further.
 
-The default width stays 5 bits. Against 4 bits it costs 5 % of the decode
-rate in the quiet round (13 % in the best rows) and 0.47 GiB on the 4B,
-and it halves the share of positions where the top token changes (7.1 %
-instead of 14.8 %). That is about the quality llama.cpp reports for its
-`Q4_K_M` files, the usual default of the tools built on it (on Llama 3 8B:
-mean KL 0.031, 91.9 % same top; here on the 4B 0.030 and 92.9 %; not the
-same model or text). 6 bits costs another 9 % of decode rate.
+The default width is 5 bits. Against 4 bits it costs 4 % of the decode
+rate and 0.47 GiB on the 4B, and it halves the share of positions where
+the top token changes (7.1 % instead of 14.8 %). That is about the quality
+llama.cpp reports for its `Q4_K_M` files, the usual default of the tools
+built on it (on Llama 3 8B: mean KL 0.031, 91.9 % same top; here on the 4B
+0.030 and 92.9 %; not the same model or text). 6 bits costs another 10 %
+of decode rate.
 
-`Q_TUNE` is still the setting of the first version: `--tune` needs a
-machine quieter than this one was.
+An earlier run of the 4B table had compile jobs of another project in
+rounds 2 and 3 (load average 12 to 22). Decode after a short prompt held
+up (5 bits: 67.4 to 73.4 tok/s); prefill and the decode after 6000 tokens
+fell by up to 40 %.
+
+`Q_TUNE`, `bench/quant_kernel.jl --tune --runs 5` twice (2560 x 9728, 16
+copies; the two passes agree to 1 %), best setting against the one in
+use, as `(nu, c, s)`, in Gweights/s:
+
+| bits | in use | best | |
+|---|---|---|---|
+| 4 | `(2, 2, 4)` 576, 582 | `(2, 4, 2)` 597, 599 | |
+| 5 | `(1, 2, 4)` 503, 510 | `(1, 1, 2)` 509, 511 | the same |
+| 6 | `(1, 2, 4)` 434, 437 | `(1, 1, 2)` 449, 450 | |
+| 8 | `(2, 2, 4)` 329, 331 | `(4, 1, 4)` 344, 345 | |
+
+In the whole model (4B, 120 decode steps, the two settings in turn three
+times, median tok/s): 4 bits 92.2 to 92.4 in use against 91.8 to 91.9, so
+it stays; 6 bits 76.7 to 76.9 against 78.1 (1.6 %); 8 bits 62.8 to 63.2
+against 63.5 to 64.6. `Q_TUNE` now has the best setting at 6 and 8 bits.
+In `bench/quant.jl` that is within the spread: 6 bits 73.4 and 8 bits 60.8
+tok/s after the change, against 73.2 and 60.4 in the table.
 
 ### Whole-model speed, earlier runs with the lid closed
 

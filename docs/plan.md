@@ -11,9 +11,10 @@ compiled `lllm` and the documentation for users. Milestone 4 is in work
 (decision 3 of section 7 is taken: lLLM quantizes from safetensors): the
 unit `quant` is merged, with `lllm quantize`, the file format, the GPU
 kernels and their tests, and the speed table is taken (the 4B at 5 bits
-decodes 2.1 times as fast as at 16 bits, `docs/measurements.md` section
-10); the default is 5 bits. Open are the 8B and 14B models of its "done
-when", and prefill, which runs at 70 % of the 16-bit rate. The contracts
+decodes 2.2 times as fast as at 16 bits, `docs/measurements.md` section
+10); the default is 5 bits. Of its "done when", the 8B at 5 bits decodes
+at 46 to 51 tok/s; the 14B is open, and so is prefill, which runs at 70 %
+of the 16-bit rate. The contracts
 between files are in `docs/architecture.md`, the work units in
 `docs/implementation.md`.
 

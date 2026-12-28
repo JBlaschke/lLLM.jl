@@ -896,7 +896,8 @@ default, `Q_TUNE`, the bundle with the quantized kernels, and the 8B and
 
 After the merge, with the lid open: the speed table is taken
 (`docs/measurements.md`, section 10). The decode targets are met (the 4B
-at 5 bits 67 to 73 tok/s, at 6 bits 66 to 71; the 0.6B at 5 bits 166 to
-227); the prefill target is not (0.70 of the 16-bit rate on the 4B, the
-target was 0.80). The default width is 5 bits. Still open: prefill,
-`Q_TUNE`, the bundle, the 8B and 14B models.
+at 5 bits 81.5 tok/s, at 6 bits 73.2; the 0.6B at 5 bits 230); the
+prefill target is not (0.70 of the 16-bit rate on the 4B, the target was
+0.80). The default width is 5 bits. `Q_TUNE` was tuned: other settings at
+6 and 8 bits, worth under 2 %. The 8B at 5 bits decodes at 46 to 51.5
+tok/s. Still open: prefill, the bundle, the 14B model.
