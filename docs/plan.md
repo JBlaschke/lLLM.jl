@@ -7,14 +7,14 @@ is a library first, and it plugs into sLLM.jl as a third backend next to
 the same OpenAI and Anthropic endpoints.
 
 Status: milestones 0 to 3b are done (section 4), and of milestone 7 the
-compiled `lllm` and the documentation for users. Milestone 4 is in work
+compiled `lllm` and the documentation for users. Milestone 4 is done
 (decision 3 of section 7 is taken: lLLM quantizes from safetensors): the
 unit `quant` is merged, with `lllm quantize`, the file format, the GPU
-kernels and their tests, and the speed table is taken (the 4B at 5 bits
-decodes 2.2 times as fast as at 16 bits, `docs/measurements.md` section
-10); the default is 5 bits. Of its "done when", the 8B at 5 bits decodes
-at 46 to 51 tok/s; the 14B is open, and so is prefill, which runs at 70 %
-of the 16-bit rate. The contracts
+kernels and their tests; the default is 5 bits. At 5 bits the 4B decodes
+2.2 times as fast as at 16 bits, the 8B decodes at 46 to 51 tok/s and the
+14B fits in 10.3 GiB of GPU memory (`docs/measurements.md`, section 10).
+Left over: prefill of a quantized model runs at 70 % of the 16-bit rate.
+The contracts
 between files are in `docs/architecture.md`, the work units in
 `docs/implementation.md`.
 
@@ -323,14 +323,20 @@ path and depot, which `bin/lllm` now drops. Open: `lllm serve` frees
 nothing on SIGTERM and prints Julia's backtrace; a turn that sLLM
 interrupts loses tool calls the client may have seen.
 
-**4. Quantized weights.** 4, 5, 6 and 8 bits, quantized by lLLM from the
+**4. Quantized weights (done).** 4, 5, 6 and 8 bits, quantized by lLLM from the
 safetensors files and stored as a model of its own (decision 3; unit
 `quant` of `docs/implementation.md`). The scheme is the one of the
 milestone 0 probe: for each output, groups of 64 inputs, each with a
 scale and an offset, 4.5, 5.5, 6.5 or 8.5 bits a weight (5 bits is the
 default: at 4 bits the 4B changes the most likely token at 1 position in
 7, `docs/measurements.md` section 10). *Done when* an 8B model
-at 5 bits decodes at 40 tok/s or better and a 14B model fits.
+at 5 bits decodes at 40 tok/s or better and a 14B model fits. Qwen3-8B
+at 5 bits decodes at 46 to 51.5 tok/s after a short prompt (38 after
+6000 tokens) in 5.9 GiB; Qwen3-14B at 5 bits takes 9.5 GiB after loading
+and 10.3 GiB with a context of 2000 tokens, and decodes at 28 to 31 tok/s
+(21 after 6000 tokens). Open: prefill of a quantized model is at 70 % of
+the 16-bit rate (the weights are expanded to `Float16` for every chunk),
+and the scratch array of that expansion is kept until the model is freed.
 
 **5. Constrained output.** JSON schema to token masks; `tool_choice` and
 `response_schema` enforced; tool-call arguments always valid JSON.

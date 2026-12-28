@@ -900,4 +900,8 @@ at 5 bits 81.5 tok/s, at 6 bits 73.2; the 0.6B at 5 bits 230); the
 prefill target is not (0.70 of the 16-bit rate on the 4B, the target was
 0.80). The default width is 5 bits. `Q_TUNE` was tuned: other settings at
 6 and 8 bits, worth under 2 %. The 8B at 5 bits decodes at 46 to 51.5
-tok/s. Still open: prefill, the bundle, the 14B model.
+tok/s; the 14B at 5 bits fits (10.3 GiB allocated with a context of 2000
+tokens) and decodes at 28 to 31 tok/s, so the milestone is done. Both
+answer a tool-call turn through `lllm serve`. The bundle was rebuilt with
+`lllm quantize` (167 s; `app/smoke.jl` and `test/live_serve_quant.jl` pass
+on it). Still open: prefill.

@@ -1333,6 +1333,29 @@ a peak memory footprint of 6.15 GB (maximum resident 11.2 GB, load average
 After loading alone the 8B takes 5.29 GiB. That is the first half of the
 milestone's "done when" (an 8B model at 5 bits at 40 tok/s or better).
 
+Qwen3-14B at 5 bits (`--sixteen no`; the 16-bit weights are 27.51 GiB in
+8 files, more than the GPU of this machine can hold beside anything
+else). The file is 9.46 GiB; `lllm quantize` took 145 s with a peak memory
+footprint of 7.12 GB (maximum resident 11.8 GB, load average 3 to 4):
+
+| model | decode, 200 tokens | prefill 2000 | decode after 6000 | allocated |
+|---|---|---|---|---|
+| 5 bits | 30.8 (27.6) | 250 (246) | 21.4 (20.9) | 10.33 GiB |
+
+After loading alone the 14B takes 9.51 GiB, and 9.89 GiB with a context
+of 600 tokens. That is the second half of the "done when" (a 14B model
+fits).
+
+Both models were also run through `bin/lllm serve` by their directory: a
+text turn, a turn that ends in the tool call `get_weather` with
+`{"city": "Paris"}`, and its continuation with the tool's result (167 of
+211 prompt tokens from the cache). `status` gave `gpu_bytes` 6,368,477,184
+for the 8B and 11,090,755,584 for the 14B, each with two sessions.
+
+Decode is bound by reading the weights, so the rate falls with the size
+of the file: 81.5, 51.5 and 30.8 tok/s for 2.58, 5.25 and 9.46 GiB, which
+is 210, 270 and 291 GiB of packed weights a second.
+
 Against the targets of the unit:
 
 - the 4B at 5 bits decodes at 55 tok/s or better after a short prompt:

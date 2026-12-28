@@ -18,16 +18,18 @@ It is three things:
 
 Early. What works today:
 
-- the Qwen3 family (tested: `Qwen/Qwen3-0.6B`, `Qwen/Qwen3-4B`), with the
-  16-bit weights as Hugging Face publishes them, or quantized by
-  `lllm quantize` to 4, 5, 6 or 8 bits;
+- the Qwen3 family (tested: `Qwen/Qwen3-0.6B`, `Qwen/Qwen3-4B`, and
+  quantized `Qwen/Qwen3-8B` and `Qwen/Qwen3-14B`), with the 16-bit weights
+  as Hugging Face publishes them, or quantized by `lllm quantize` to 4, 5,
+  6 or 8 bits;
 - chat with reasoning and tool calls, a KV cache per conversation, sampling
   as the model recommends;
 - on an M4 Max: Qwen3-4B answers at about 36 tokens per second (27 after a
   context of 6000 tokens) and reads a prompt at about 900 to 1200 tokens
   per second. Quantized to 5 bits it takes 2.6 GB instead of 7.5 and
   answers at about 80 tokens per second (53 after 6000 tokens); it reads
-  a prompt at about 780.
+  a prompt at about 780. At 5 bits Qwen3-8B answers at about 50 tokens per
+  second in 5.9 GB of GPU memory, and Qwen3-14B at about 30 in 10.3 GB.
 
 Not yet: other model families, images, several generations at once.
 `docs/plan.md` has the roadmap.

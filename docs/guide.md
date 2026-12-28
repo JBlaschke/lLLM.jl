@@ -122,6 +122,7 @@ check.
 | `Qwen/Qwen3-4B` | 7.5 GB | Tested, also as the model of a coding agent with tools. |
 | `Qwen/Qwen3-1.7B` | | Should work; not run. |
 | `Qwen/Qwen3-8B` | 15.3 GB | Tested quantized to 5 bits (5.3 GB, next section). Not run at 16 bits: with its caches it needs more than half the memory of a 36 GB machine. |
+| `Qwen/Qwen3-14B` | 27.5 GB | Tested quantized to 5 bits (9.5 GB, next section). Too large at 16 bits for a 36 GB machine. |
 
 The weights are used as published, at 16 bits, unless you quantize them
 (next section).
@@ -185,9 +186,17 @@ A quantized model answers about twice as fast as the 16-bit one, because
 answering is bound by how fast the weights can be read. It reads a prompt
 at about 70 % of the 16-bit rate: for a prompt the weights are expanded
 first. The memory is with the cache of a 2000-token conversation.
-`Qwen/Qwen3-8B` at 5 bits is a file of 5.3 GiB, takes 5.9 GiB of GPU
-memory, answers at about 50 tokens per second (38 after 6000 tokens) and
-reads a prompt at about 450.
+
+The larger models at 5 bits, on the same machine:
+
+| Model | File | Answering | Answering after 6000 tokens | Reading a prompt | GPU memory |
+|---|---|---|---|---|---|
+| `Qwen/Qwen3-8B` | 5.3 GiB | 51 | 38 | 450 | 5.9 GiB |
+| `Qwen/Qwen3-14B` | 9.5 GiB | 31 | 21 | 250 | 10.3 GiB |
+
+Quantizing reads the 16-bit files from the disk, so they must be
+downloaded first (15 and 28 GB); it takes one and a half and two and a
+half minutes and about 7 GB of memory.
 
 ## 4. From Julia
 
