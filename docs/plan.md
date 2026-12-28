@@ -10,10 +10,12 @@ Status: milestones 0 to 3b are done (section 4), and of milestone 7 the
 compiled `lllm` and the documentation for users. Milestone 4 is in work
 (decision 3 of section 7 is taken: lLLM quantizes from safetensors): the
 unit `quant` is merged, with `lllm quantize`, the file format, the GPU
-kernels and their tests; open are the speed table on a quiet machine, the
-choice between 5 and 6 bits as the default (5 for now), and the 8B and
-14B models of its "done when". The contracts between files are in
-`docs/architecture.md`, the work units in `docs/implementation.md`.
+kernels and their tests, and the speed table is taken (the 4B at 5 bits
+decodes 2.1 times as fast as at 16 bits, `docs/measurements.md` section
+10); the default is 5 bits. Open are the 8B and 14B models of its "done
+when", and prefill, which runs at 70 % of the 16-bit rate. The contracts
+between files are in `docs/architecture.md`, the work units in
+`docs/implementation.md`.
 
 ## 1. Is Julia possible? Yes
 

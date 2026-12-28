@@ -893,3 +893,10 @@ command's default width is `DEFAULT_BITS`.
 Still open: the speed table and the choice between 5 and 6 bits as the
 default, `Q_TUNE`, the bundle with the quantized kernels, and the 8B and
 14B models.
+
+After the merge, with the lid open: the speed table is taken
+(`docs/measurements.md`, section 10). The decode targets are met (the 4B
+at 5 bits 67 to 73 tok/s, at 6 bits 66 to 71; the 0.6B at 5 bits 166 to
+227); the prefill target is not (0.70 of the 16-bit rate on the 4B, the
+target was 0.80). The default width is 5 bits. Still open: prefill,
+`Q_TUNE`, the bundle, the 8B and 14B models.

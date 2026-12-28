@@ -170,11 +170,21 @@ section 10):
 last changed.) The small model suffers most; at 4 bits the 0.6B is of
 little use.
 
-Speed: the multiplication kernel alone, on one large matrix, reads the
-packed weights at 336 to 360 GB/s at every width (measured on a loaded
-machine). Whole-model rates have not yet been taken on a quiet machine;
-`docs/measurements.md` section 10 lists what exists and why it is not a
-result.
+Speed on an M4 Max, Qwen3-4B, in tokens per second (one run on a fairly
+quiet machine; `docs/measurements.md`, section 10):
+
+| Bits | Answering | Answering after 6000 tokens | Reading a prompt | GPU memory |
+|---|---|---|---|---|
+| 16 | 34 | 28 | 1150 | 8.1 GiB |
+| 4 | 76 | 53 | 780 | 2.8 GiB |
+| 5 | 72 | 52 | 810 | 3.2 GiB |
+| 6 | 66 | 46 | 820 | 3.7 GiB |
+| 8 | 56 | 41 | 820 | 4.6 GiB |
+
+A quantized model answers about twice as fast as the 16-bit one, because
+answering is bound by how fast the weights can be read. It reads a prompt
+at about 70 % of the 16-bit rate: for a prompt the weights are expanded
+first. The memory is with the cache of a 2000-token conversation.
 
 ## 4. From Julia
 

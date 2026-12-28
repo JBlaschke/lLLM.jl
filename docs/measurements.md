@@ -1288,15 +1288,78 @@ temperature of 21 degrees." (GPU bytes 681,279,488). On the 4B the same
 call, then "The weather in Paris is sunny with a temperature of 21
 degrees." (GPU bytes 3,149,692,928).
 
-### Whole-model speed, taken on a loaded machine
+### Whole-model speed
+
+`bench/quant.jl MODEL [BITS ...] --ranges search --only speed --runs 3
+--long 6000`, lid open, no sleep during the runs (`pmset -g log`). The
+models are measured in rounds, 16-bit first and then each width; tok/s,
+and in brackets the ratio to the 16-bit rate of the same round. "Allocated"
+is the GPU size with the context of the 2000-token prefill.
+
+Qwen3-4B, round 1 (load average 6.3 to 8.7):
+
+| model | decode, 200 tokens | prefill 2000 | decode after 6000 | allocated |
+|---|---|---|---|---|
+| 16-bit | 33.6 | 1152 | 28.0 | 8.08 GiB |
+| 4 bits | 75.7 (2.25) | 782 (0.68) | 52.8 (1.88) | 2.75 GiB |
+| 5 bits | 71.9 (2.14) | 806 (0.70) | 52.2 (1.86) | 3.22 GiB |
+| 6 bits | 65.7 (1.96) | 824 (0.71) | 46.1 (1.65) | 3.69 GiB |
+| 8 bits | 56.2 (1.67) | 824 (0.72) | 40.5 (1.44) | 4.62 GiB |
+
+Compile jobs of another project started during round 2, and the load
+average went to 12 to 22 in rounds 2 and 3. Best of the three rounds, and
+the smallest in brackets:
+
+| model | decode, 200 tokens | prefill 2000 | decode after 6000 |
+|---|---|---|---|
+| 16-bit | 33.7 (32.4) | 1152 (779) | 28.0 (22.4) |
+| 4 bits | 84.1 (75.7) | 782 (644) | 52.8 (38.8) |
+| 5 bits | 73.4 (67.4) | 806 (638) | 52.2 (31.0) |
+| 6 bits | 70.9 (65.7) | 824 (613) | 46.1 (30.7) |
+| 8 bits | 57.4 (42.0) | 824 (632) | 40.5 (32.4) |
+
+Decode after a short prompt held up under the load (5 bits: 67.4 to 73.4);
+prefill and the decode after 6000 tokens did not, so for those two columns
+round 1 is the one to read.
+
+Qwen3-0.6B at 5 bits, three rounds at load 12.5 to 15.6 (no quiet round),
+best and the smallest in brackets:
+
+| model | decode, 200 tokens | prefill 2000 | decode after 6000 | allocated |
+|---|---|---|---|---|
+| 16-bit | 166.2 (141.4) | 6396 (5099) | 96.1 (78.9) | 1.58 GiB |
+| 5 bits | 226.8 (166.2) | 4926 (4140) | 116.8 (74.1) | 0.86 GiB |
+
+Against the targets of the unit:
+
+- the 4B at 5 bits decodes at 55 tok/s or better after a short prompt:
+  met, 67.4 to 73.4;
+- at 6 bits 50 tok/s or better: met, 65.7 to 70.9;
+- the 0.6B at 5 bits not under 120 tok/s: met, 166 to 227;
+- prefill of 2000 tokens at 5 bits at 80 % of the 16-bit rate or better:
+  **not met** on the 4B, 0.70 in the quiet round (0.68 to 0.72 at all four
+  widths; 0.81, 0.83 and 0.77 on the 0.6B). The widths do not differ, so
+  the cost is in expanding each matrix to `Float16` for every chunk and not
+  in the unpacking. Not looked into further.
+
+The default width stays 5 bits. Against 4 bits it costs 5 % of the decode
+rate in the quiet round (13 % in the best rows) and 0.47 GiB on the 4B,
+and it halves the share of positions where the top token changes (7.1 %
+instead of 14.8 %). That is about the quality llama.cpp reports for its
+`Q4_K_M` files, the usual default of the tools built on it (on Llama 3 8B:
+mean KL 0.031, 91.9 % same top; here on the 4B 0.030 and 92.9 %; not the
+same model or text). 6 bits costs another 9 % of decode rate.
+
+`Q_TUNE` is still the setting of the first version: `--tune` needs a
+machine quieter than this one was.
+
+### Whole-model speed, earlier runs with the lid closed
 
 **The machine was loaded while all of these were measured, and the 16-bit
 model decoded at 11 to 18 tok/s, about half its usual 34 to 36, in the same
-runs. They are not results: do not read a tok/s from them, and do not
-extrapolate to a quiet machine. The acceptance speed table (the 4B at 16,
-4, 5, 6 and 8 bits, and the 0.6B at 5 bits, each at least 3 times with best
-and spread) is still to be taken on a quiet machine.** They are listed so
-that the ratios and the load can be seen. Qwen3-4B, best of 3 runs of the
+runs. They are not results: do not read a tok/s from them. The table above
+replaces them.** They are listed so that the ratios and the load can be
+seen. Qwen3-4B, best of 3 runs of the
 old `bench/quant.jl` (one model after the other), the load average at the end
 of each line:
 
