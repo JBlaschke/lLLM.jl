@@ -1297,7 +1297,9 @@ then each width; tok/s. "Allocated" is the GPU size with the context of
 the 2000-token prefill. The first round of a process is slower than the
 others (the 0.6B at 5 bits decodes at 171 tok/s in round 1 and 230 in
 rounds 2 and 3), so the best of three is given, and in brackets the
-smallest.
+smallest. The prefill columns of these tables were taken before the
+expansion kernel was changed; "Prefill: the expansion" below has the
+rates since.
 
 Qwen3-4B:
 
@@ -1363,10 +1365,9 @@ Against the targets of the unit:
 - at 6 bits 50 tok/s or better: met, 73.2;
 - the 0.6B at 5 bits not under 120 tok/s: met, 230;
 - prefill of 2000 tokens at 5 bits at 80 % of the 16-bit rate or better:
-  **not met** on the 4B, 0.69 to 0.70 (the same at all four widths; 0.77
-  on the 0.6B). The widths do not differ, so the cost is in expanding each
-  matrix to `Float16` for every chunk and not in the unpacking. Not looked
-  into further.
+  not met in these tables, 0.69 to 0.70 on the 4B (the same at all four
+  widths; 0.77 on the 0.6B); met since the expansion kernel was changed,
+  0.93 on the 4B and 0.97 on the 0.6B ("Prefill: the expansion" below).
 
 The default width is 5 bits. Against 4 bits it costs 4 % of the decode
 rate and 0.47 GiB on the 4B, and it halves the share of positions where
@@ -1398,6 +1399,55 @@ it stays; 6 bits 76.7 to 76.9 against 78.1 (1.6 %); 8 bits 62.8 to 63.2
 against 63.5 to 64.6. `Q_TUNE` now has the best setting at 6 and 8 bits.
 In `bench/quant.jl` that is within the spread: 6 bits 73.4 and 8 bits 60.8
 tok/s after the change, against 73.2 and 60.4 in the table.
+
+### Prefill: the expansion
+
+For several columns a matrix is expanded to `Float16` and the library
+product follows, for every matrix and every chunk of 512 tokens.
+`bench/quant_prefill.jl Qwen/Qwen3-4B DIR` (5 bits, one chunk of 512
+tokens, best of three, summed over the 36 layers, load average 2.7 to
+3.3):
+
+| | expansion | product | `linear` | whole chunk |
+|---|---|---|---|---|
+| one thread for each weight | 194.0 ms | 390.2 ms | 556.8 ms | 584.3 ms |
+| one thread for each group | 29.7 ms | 373.6 ms | 389.3 ms | 423.8 ms |
+| 16-bit weights | | | 376.1 ms | 390.7 ms |
+
+The first kernel had a thread for each weight, which found its place with
+a division and a remainder, read the scale and offset of its group, and
+took its code out of one or two words: 19 Gweights/s, a third of the time
+of `linear`. The kernel now has a thread for each group of 64 weights: it
+reads the scale and offset once and takes the codes a unit at a time, with
+constant shifts, as the product on one column does (`unit_dot`). That is
+113 to 164 Gweights/s, 6 to 8 times the rate. The product on the expanded
+`Float16` matrix takes as long as the library product on the 16-bit
+weights, so what is left of the difference is the expansion, 7 % of a
+chunk.
+
+`bench/quant.jl` as in "Whole-model speed" (lid open, load average 2.5 to
+4.2), prefill of 2000 tokens in tok/s, best of three and the smallest in
+brackets, with the rate before the change:
+
+| model | before | prefill 2000 | of the 16-bit rate |
+|---|---|---|---|
+| Qwen3-4B, 16-bit | 1132 | 1191 (1136) | |
+| Qwen3-4B, 4 bits | 767 | 1107 (1063) | 0.93 |
+| Qwen3-4B, 5 bits | 780 | 1107 (1106) | 0.93 |
+| Qwen3-4B, 6 bits | 780 | 1099 (1097) | 0.92 |
+| Qwen3-4B, 8 bits | 782 | 1077 (1063) | 0.90 |
+| Qwen3-0.6B, 16-bit | 6367 | 6270 (5082) | |
+| Qwen3-0.6B, 5 bits | 4920 | 6059 (4939) | 0.97 |
+| Qwen3-8B, 5 bits | 455 | 633 (599) | |
+| Qwen3-14B, 5 bits | 250 | 336 (334) | |
+
+Decode and the allocated memory are as before, within the spread of the
+runs (the 16-bit 4B 36.3 tok/s; at 5 bits the 4B 79.4 and 52.8 after 6000
+tokens, 3.22 GiB; the 8B 50.7 and 38.0, 5.94 GiB; the 14B 30.4 and 21.2,
+10.28 to 10.45 GiB). The expanded weights are the same numbers as before,
+and so is the quality: 92.92 % same top token and a mean KL of
+0.030 at 5 bits, 96.39 % and 0.0081 at 6 bits (`bench/quant.jl
+Qwen/Qwen3-4B 5 6 --only quality`).
 
 ### Whole-model speed, earlier runs with the lid closed
 

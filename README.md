@@ -28,7 +28,7 @@ Early. What works today:
   context of 6000 tokens) and reads a prompt at about 900 to 1200 tokens
   per second. Quantized to 5 bits it takes 2.6 GB instead of 7.5 and
   answers at about 80 tokens per second (53 after 6000 tokens); it reads
-  a prompt at about 780. At 5 bits Qwen3-8B answers at about 50 tokens per
+  a prompt at about 1100. At 5 bits Qwen3-8B answers at about 50 tokens per
   second in 5.9 GB of GPU memory, and Qwen3-14B at about 30 in 10.3 GB.
 
 Not yet: other model families, images, several generations at once.

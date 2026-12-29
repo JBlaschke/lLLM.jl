@@ -149,16 +149,47 @@ function qembed_kernel!(
     return
 end
 
-# the whole matrix as Float16, (in, out)
-function expand_kernel!(out, P, SO, ::Val{BITS}, ::Val{G}) where {BITS, G}
-    idx = Int32(thread_position_in_grid().x)
-    nin = Int32(size(out, 1))
-    if idx <= Int32(length(out))
-        i      = (idx - Int32(1)) % nin
-        j      = (idx - Int32(1)) ÷ nin + Int32(1)
-        code   = code_at(P, i, j, Val(BITS))
-        sc, of = unpack_params(@inbounds SO[i ÷ Int32(G) + Int32(1), j])
-        @inbounds out[idx] = Float16(sc * Float32(code) + of)
+# The codes of a unit as Float16, to out[base + 1:base + UC, col].
+@inline function unit_store!(
+            out, ws::NTuple{UW, UInt32}, base, col, sc, of, ::Val{BITS}
+        ) where {UW, BITS}
+    UC   = 32 * UW ÷ BITS
+    mask = UInt32((1 << BITS) - 1)
+    ntuple(Val(UC)) do k
+        p  = BITS * (k - 1)
+        wi = p ÷ 32 + 1
+        sh = p % 32
+        c  = @inbounds ws[wi] >> UInt32(sh)
+        if sh + BITS > 32
+            c |= @inbounds ws[wi + 1] << UInt32(32 - sh)
+        end
+        @inbounds out[base + Int32(k), col] = Float16(sc * Float32(c & mask) + of)
+        nothing
+    end
+    return nothing
+end
+
+# The whole matrix as Float16, (in, out). A thread writes one group: its
+# scale and offset are read once and the codes come a unit at a time, as in
+# the product. One thread for each weight, with a division to find its
+# place, was 6 to 8 times slower (docs/measurements.md, section 10).
+function expand_kernel!(
+            out, P, SO, ::Val{BITS}, ::Val{UW}, ::Val{UPG}
+        ) where {BITS, UW, UPG}
+    idx = Int32(thread_position_in_grid().x) - Int32(1)
+    ng  = Int32(size(SO, 1))
+    UC  = 32 * UW ÷ BITS
+    if idx < Int32(length(SO))
+        g      = idx % ng
+        col    = idx ÷ ng + Int32(1)
+        sc, of = unpack_params(@inbounds SO[g + Int32(1), col])
+        for q in Int32(0):Int32(UPG - 1)
+            u  = g * Int32(UPG) + q
+            ws = ntuple(
+                i -> @inbounds(P[u * Int32(UW) + Int32(i), col]), Val(UW)
+            )
+            unit_store!(out, ws, u * Int32(UC), col, sc, of, Val(BITS))
+        end
     end
     return
 end
@@ -241,12 +272,14 @@ function release_scratch!()
 end
 
 function expand(Q::QMat)
-    n = Q.in * size(Q, 2)
-    s = scratch(n)
-    W = reshape(view(s, 1:n), Q.in, size(Q, 2))
+    n  = Q.in * size(Q, 2)
+    s  = scratch(n)
+    W  = reshape(view(s, 1:n), Q.in, size(Q, 2))
+    ng = length(Q.params)
     launch(
-        expand_kernel!, W, Q.codes, Q.params, Val(Q.bits), Val(Q.group);
-        threads = 256, groups = cld(n, 256)
+        expand_kernel!, W, Q.codes, Q.params, Val(Q.bits),
+        Val(unit_words(Q.bits)), Val(Q.group ÷ unit_codes(Q.bits));
+        threads = 256, groups = cld(ng, 256)
     )
     return W
 end

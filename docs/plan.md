@@ -13,7 +13,7 @@ unit `quant` is merged, with `lllm quantize`, the file format, the GPU
 kernels and their tests; the default is 5 bits. At 5 bits the 4B decodes
 2.2 times as fast as at 16 bits, the 8B decodes at 46 to 51 tok/s and the
 14B fits in 10.3 GiB of GPU memory (`docs/measurements.md`, section 10).
-Left over: prefill of a quantized model runs at 70 % of the 16-bit rate.
+Prefill of a quantized model runs at 93 % of the 16-bit rate.
 The contracts
 between files are in `docs/architecture.md`, the work units in
 `docs/implementation.md`.
@@ -334,9 +334,11 @@ at 5 bits decodes at 40 tok/s or better and a 14B model fits. Qwen3-8B
 at 5 bits decodes at 46 to 51.5 tok/s after a short prompt (38 after
 6000 tokens) in 5.9 GiB; Qwen3-14B at 5 bits takes 9.5 GiB after loading
 and 10.3 GiB with a context of 2000 tokens, and decodes at 28 to 31 tok/s
-(21 after 6000 tokens). Open: prefill of a quantized model is at 70 % of
-the 16-bit rate (the weights are expanded to `Float16` for every chunk),
-and the scratch array of that expansion is kept until the model is freed.
+(21 after 6000 tokens). Prefill of a quantized model was at 70 % of the
+16-bit rate and is at 93 % (the weights are expanded to `Float16` for
+every chunk; the kernel that does it now writes a group in each thread).
+Open: the scratch array of that expansion is kept until the model is
+freed.
 
 **5. Constrained output.** JSON schema to token masks; `tool_choice` and
 `response_schema` enforced; tool-call arguments always valid JSON.

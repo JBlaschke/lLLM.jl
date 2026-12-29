@@ -176,23 +176,23 @@ on a quiet machine; `docs/measurements.md`, section 10):
 
 | Bits | Answering | Answering after 6000 tokens | Reading a prompt | GPU memory |
 |---|---|---|---|---|
-| 16 | 37 | 30 | 1130 | 8.1 GiB |
-| 4 | 85 | 55 | 770 | 2.8 GiB |
-| 5 | 82 | 53 | 780 | 3.2 GiB |
-| 6 | 73 | 50 | 780 | 3.7 GiB |
-| 8 | 60 | 43 | 780 | 4.6 GiB |
+| 16 | 37 | 30 | 1190 | 8.1 GiB |
+| 4 | 85 | 55 | 1110 | 2.8 GiB |
+| 5 | 82 | 53 | 1110 | 3.2 GiB |
+| 6 | 73 | 50 | 1100 | 3.7 GiB |
+| 8 | 60 | 43 | 1080 | 4.6 GiB |
 
 A quantized model answers about twice as fast as the 16-bit one, because
 answering is bound by how fast the weights can be read. It reads a prompt
-at about 70 % of the 16-bit rate: for a prompt the weights are expanded
-first. The memory is with the cache of a 2000-token conversation.
+a little slower, at 90 to 93 % of the 16-bit rate: for a prompt the
+weights are expanded first. The memory is with the cache of a 2000-token conversation.
 
 The larger models at 5 bits, on the same machine:
 
 | Model | File | Answering | Answering after 6000 tokens | Reading a prompt | GPU memory |
 |---|---|---|---|---|---|
-| `Qwen/Qwen3-8B` | 5.3 GiB | 51 | 38 | 450 | 5.9 GiB |
-| `Qwen/Qwen3-14B` | 9.5 GiB | 31 | 21 | 250 | 10.3 GiB |
+| `Qwen/Qwen3-8B` | 5.3 GiB | 51 | 38 | 630 | 5.9 GiB |
+| `Qwen/Qwen3-14B` | 9.5 GiB | 31 | 21 | 340 | 10.3 GiB |
 
 Quantizing reads the 16-bit files from the disk, so they must be
 downloaded first (15 and 28 GB); it takes one and a half and two and a

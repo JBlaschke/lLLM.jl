@@ -1163,7 +1163,9 @@ the GPU `QuantizedMatrix`.
 - Several columns (prefill): `expand_kernel!` writes the matrix as
   `Float16` into one scratch array, kept between calls and as large as
   the largest matrix used (`scratch_bytes()`, `release_scratch!()`), and
-  the library product follows. **Prefill therefore uses the expanded
+  the library product follows. A thread of the kernel writes one group
+  (a thread for each weight was 6 to 8 times slower; section 10 of the
+  measurements). **Prefill therefore uses the expanded
   weights rounded to `Float16`, and decode the unrounded ones.** The test
   compares a chunk with a CPU model whose weights are rounded to
   `Float16` (embedding not rounded; the head only for the product on all

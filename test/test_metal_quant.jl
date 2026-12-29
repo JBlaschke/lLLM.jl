@@ -60,6 +60,10 @@ end
         # several columns go through Float16
         @test maxdiff(linear(g, Xd), rounded(D)' * X) < 5e-3
         @test g.in == nin && size(g) == (nin, nout)
+        # every weight at its place, to the rounding of Float16
+        E = Array(EXT.expand(g))
+        @test eltype(E) == Float16 && size(E) == (nin, nout)
+        @test maximum(abs, Float32.(E) - D) < 2f-4
     end
 end
 

@@ -905,3 +905,11 @@ tokens) and decodes at 28 to 31 tok/s, so the milestone is done. Both
 answer a tool-call turn through `lllm serve`. The bundle was rebuilt with
 `lllm quantize` (167 s; `app/smoke.jl` and `test/live_serve_quant.jl` pass
 on it). Still open: prefill.
+
+Prefill, later: the expansion took a third of `linear` on several columns,
+because its kernel had a thread for each weight. With a thread for each
+group it is 6 to 8 times as fast, and a prompt of 2000 tokens is read at
+0.93 of the 16-bit rate on the 4B and 0.97 on the 0.6B, so the target is
+met (`bench/quant_prefill.jl`; `docs/measurements.md`, section 10). The
+8B reads a prompt at 633 tok/s instead of 455, the 14B at 336 instead of
+250. The numbers of the expanded weights are the same.
